@@ -1,0 +1,31 @@
+{
+  "name": "see_click_done",
+  "description": "基础闭环：模型先 <see/> 观察屏幕，再 <click target=\"保存\"/>，最后 DONE。dry-run 保证不注入真实输入。",
+  "goal": "点击当前窗口里的“保存”按钮（dry-run，只验证规划与工具调用）",
+  "max_steps": 8,
+  "fallback_reply": "DONE",
+  "steps": [
+    {
+      "match": {"contains": "保存"},
+      "reply": "<see/>",
+      "note": "第一步：请求里应带初始截图，模型先观察屏幕"
+    },
+    {
+      "reply": "<click target=\"保存\"/>",
+      "screenshot": true,
+      "note": "see 之后的下一次请求应带最新截图"
+    },
+    {
+      "reply": "已完成：保存按钮已点击 DONE"
+    }
+  ],
+  "expect": {
+    "exit_code": 0,
+    "done": true,
+    "tool_sequence": ["see", "click"],
+    "request_count": 3,
+    "screenshot_requests": [1, 2, 3],
+    "min_screenshots": 2,
+    "request_contains": ["保存"]
+  }
+}

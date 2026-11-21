@@ -1,0 +1,13 @@
+{
+  "name": "list_downloads",
+  "description": "列出下载目录中的文件（名称/大小/时间/可选 SHA256），返回 JSON。",
+  "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"scripts\\list_downloads.ps1\" -Dir \"{{dest}}\"",
+  "args": [
+    {
+      "name": "dest",
+      "required": false,
+      "description": "要列出的目录，默认 UserData/downloads"
+    }
+  ],
+  "timeout_ms": 60000
+}

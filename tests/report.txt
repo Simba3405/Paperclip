@@ -1,0 +1,48 @@
+[PASS] 编译 paperclip
+  === Paperclip SelfTest ===
+  [PASS] base64 encode
+  [PASS] base64 decode
+  [PASS] json num
+  [PASS] json string escape
+  [PASS] json array
+  [PASS] json bool
+  [PASS] json utf8
+  [PASS] json roundtrip
+  [PASS] png signature
+  [PASS] png non-trivial size
+  [PASS] tag: see
+  [PASS] tag: mouse attrs
+  [PASS] tag: build pair
+  [PASS] tag: ask pair
+  [PASS] tag: DONE detect
+  [PASS] tag: earliest wins
+  [PASS] exec: mouse dryrun
+  [PASS] exec: see needShot
+  [PASS] exec: run dryrun
+  [PASS] exec: real cmd echo
+  [PASS] config load
+  [PASS] config models count
+  [PASS] config route vision
+  [PASS] config route coding
+  [PASS] config option int
+  [PASS] router vision
+  [PASS] router coding
+  [PASS] platform screen size
+  [PASS] screenshot png
+  === SelfTest PASSED (failures=0) ===
+[PASS] 内置自测 (base64/json/png/tags/config)
+  === Paperclip 启动 (dryRun=1) ===
+  目标: 测试任务
+  [36m[main #0][0m <see/>
+  [36m[main #1][0m <think>看到桌面了</think><run cmd="echo e2e_marker_42"/>
+  [36m[main #2][0m <see/>
+  [36m[main #3][0m 任务完成 DONE
+  
+  === 集群状态 ===
+  主Agent: DONE
+[PASS] mock 端到端: 退出码=0 (DONE)
+[PASS] mock 端到端: <run> 被执行并回传
+[PASS] mock 端到端: <see> 触发截图上传
+[PASS] mock 端到端: 日志记录完整
+
+===== 汇总: 全部通过 =====

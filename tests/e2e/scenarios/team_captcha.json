@@ -1,0 +1,49 @@
+{
+  "name": "team_captcha",
+  "description": "团队协作 + 视觉模型场景：主 Agent 规划 → 派 recon 子 Agent（限定观察区域）→ 子 Agent 用廉价视觉模型读验证码提示 → 通过消息总线回报 lead → 主 Agent 写黑板并收尾。全程 dry-run。",
+  "goal": "看懂验证码要求，选出正确图片（团队协作：主 Agent 规划 + recon 子 Agent 看图 + 消息/黑板），dry-run 只验证链路。",
+  "max_steps": 12,
+  "fallback_reply": "DONE",
+  "waiting_on": "agent-core: <vlm>/<send>/<board_set> 团队工具（工具未落地前本场景预期 FAIL，落地后复跑应 PASS）",
+  "steps": [
+    {
+      "match": {"contains": "验证码"},
+      "reply": "<describe/><vlm prompt=\"这个验证码要求点击什么？\" region=\"0,0,960,540\" model=\"vision\"/>",
+      "expect_image": true,
+      "image_min_bytes": 5000,
+      "note": "主 Agent 第一步：描述当前画面 + 用视觉模型读验证码"
+    },
+    {
+      "reply": "<spawn name=\"recon1\" role=\"recon\" region=\"0,0,1920,400\">读页面提示文字</spawn><wait name=\"recon1\"/>",
+      "expect_image": true,
+      "image_min_bytes": 5000,
+      "note": "派 recon 子 Agent 观察上半屏，并等它结束"
+    },
+    {
+      "reply": "<vlm prompt=\"读一下这块区域里的提示文字\" region=\"0,0,1920,400\" model=\"vision\"/>",
+      "expect_image": true,
+      "image_min_bytes": 5000,
+      "note": "recon 子 Agent 用视觉模型看图（请求应带图）"
+    },
+    {
+      "reply": "<send to=\"lead\" text=\"验证码要求选包含红绿灯的图片\"/><done/>",
+      "note": "子 Agent 通过消息总线回报 lead 后结束"
+    },
+    {
+      "reply": "<board_set key=\"captcha.answer\" text=\"红绿灯\"/><done>任务完成</done>",
+      "note": "主 Agent 把答案写进黑板并收尾"
+    }
+  ],
+  "expect": {
+    "exit_code": 0,
+    "done": true,
+    "tool_sequence": ["describe", "vlm", "spawn", "wait", "vlm", "send", "board_set"],
+    "tools_must_succeed": ["describe", "vlm", "spawn", "wait", "send", "board_set"],
+    "min_requests": 5,
+    "max_requests": 14,
+    "request_contains": ["验证码", "红绿灯"],
+    "stdout_contains": ["captcha.answer", "红绿灯"],
+    "expect_image_requests": [1, 2, 3],
+    "image_min_bytes": 5000
+  }
+}

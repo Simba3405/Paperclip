@@ -1,0 +1,23 @@
+[PASS] mock server 启动  127.0.0.1:53761
+[PASS] 进程未超时  0.7s / 上限 240s
+[PASS] 退出码  实际 0，期望 0
+[PASS] 无崩溃特征  
+[PASS] 检测到 DONE / 最终状态 Done  
+[PASS] 工具调用序列  期望 ['describe', 'vlm', 'spawn', 'wait', 'vlm', 'send', 'board_set']，实际 ['describe', 'vlm', 'spawn', 'wait', 'vlm', 'send', 'board_set']
+[PASS] 关键工具成功执行（已实现且未报错）  缺少/失败: []；失败调用=[]；成功=['board_set', 'describe', 'send', 'spawn', 'vlm', 'wait']
+[PASS] mock 收到模型请求  6 次
+[PASS] 请求次数下限  6 >= 5
+[PASS] 请求次数上限  6 <= 14
+[PASS] 剧本 step1 expect_image  期望 True，实际 True（vision=True, bytes=251180）
+[PASS] 剧本 step1 image_min_bytes  实际 251180 >= 5000（sha=a3a3cf442e77）
+[PASS] 剧本 step2 expect_image  期望 True，实际 True（vision=True, bytes=251180）
+[PASS] 剧本 step2 image_min_bytes  实际 251180 >= 5000（sha=a3a3cf442e77）
+[PASS] 剧本 step3 expect_image  期望 True，实际 True（vision=True, bytes=251180）
+[PASS] 剧本 step3 image_min_bytes  实际 251180 >= 5000（sha=a3a3cf442e77）
+[PASS] 剧本要求的请求都是视觉模型请求  #1:视觉(251180B); #2:视觉(251180B); #3:视觉(251180B)
+[PASS] 剧本 expect_image/image_min_bytes 期望全部满足  3 条检查
+[PASS] 注入的服务器错误次数  0 次（要求 >= 0）
+[PASS] 模型请求里出现 '验证码'  
+[PASS] 模型请求里出现 '红绿灯'  
+[PASS] 运行输出里出现 'captcha.answer'  
+[PASS] 运行输出里出现 '红绿灯'  

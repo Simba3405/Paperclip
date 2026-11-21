@@ -1,0 +1,21 @@
+{
+  "id": "python-echo",
+  "name": "Python Echo 示例插件",
+  "version": "0.1.0",
+  "description": "任意语言插件示例：manifest tool.command 直接调用 python 脚本（python script.py）。",
+  "author": "agent-core",
+  "capabilities": ["python", "example"],
+  "permissions": { "allow_shell": true, "allow_file_write": false },
+  "skills": ["skills/python.md"],
+  "tools": [
+    {
+      "name": "python_echo",
+      "description": "用 Python 脚本回显参数（演示任意语言插件：command 可为 python/node/任意 CLI）。",
+      "command": "python \"{{plugin_dir}}/scripts/echo.py\" \"{{text}}\"",
+      "timeout_ms": 20000,
+      "args": [{ "name": "text", "required": true, "description": "要回显的文字" }]
+    }
+  ],
+  "agents": [],
+  "integrations": []
+}

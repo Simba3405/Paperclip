@@ -1,0 +1,31 @@
+{
+  "name": "see_type_done",
+  "description": "输入闭环：模型 <see/> 观察后，向输入框输入文字，最后 DONE。验证 type 工具的解析与执行路径。",
+  "goal": "在“用户名”输入框里输入 hello_paperclip（dry-run）",
+  "max_steps": 8,
+  "fallback_reply": "DONE",
+  "steps": [
+    {
+      "match": {"contains": "用户名"},
+      "reply": "<see/>",
+      "note": "先观察屏幕，拿到元素列表"
+    },
+    {
+      "reply": "<type target=\"用户名\" text=\"hello_paperclip\"/>",
+      "screenshot": true,
+      "note": "输入文字，随后应看到新截图"
+    },
+    {
+      "reply": "已输入 hello_paperclip DONE"
+    }
+  ],
+  "expect": {
+    "exit_code": 0,
+    "done": true,
+    "tool_sequence": ["see", "type"],
+    "request_count": 3,
+    "screenshot_requests": [1, 2, 3],
+    "min_screenshots": 2,
+    "request_contains": ["用户名", "hello_paperclip"]
+  }
+}

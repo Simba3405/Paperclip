@@ -1,0 +1,7 @@
+{
+  "id": "bad-manifest",
+  "name": "坏 manifest 测试",
+  "version": "1.0.0",
+  "tools": [
+    { "name": "broken", "command": "echo hi" }
+  // 缺少闭合括号：故意损坏，用于验证 PluginManager 的容错

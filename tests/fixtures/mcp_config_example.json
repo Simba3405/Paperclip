@@ -1,0 +1,27 @@
+{
+  "_comment": "Copy the mcp_servers array into Public/config.json (top level). See docs/PLUGINS.md §10.",
+  "mcp_servers": [
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/work"],
+      "env": { "NODE_OPTIONS": "--max-old-space-size=512" },
+      "timeoutMs": 30000,
+      "enabled": true
+    },
+    {
+      "name": "fetch",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "timeoutMs": 60000,
+      "enabled": false
+    },
+    {
+      "name": "fake",
+      "command": "python",
+      "args": ["tests/fixtures/fake_mcp_server.py"],
+      "timeoutMs": 20000,
+      "enabled": false
+    }
+  ]
+}

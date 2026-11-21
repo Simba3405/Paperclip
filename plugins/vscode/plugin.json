@@ -1,0 +1,18 @@
+{
+  "id": "vscode",
+  "name": "VS Code 互联",
+  "version": "0.1.0",
+  "description": "与本地 VS Code 互联的轻量示例：打开文件/目录/定位到行（--reuse-window / --goto），只读列扩展；未安装时返回安装建议。",
+  "author": "paperclip",
+  "license": "MIT",
+  "capabilities": ["ide", "editor", "integration"],
+  "skills": ["skills/vscode.md"],
+  "integrations": [
+    {
+      "type": "vscode",
+      "script": "integrations/vscode.ps1",
+      "description": "检测本机 VS Code 是否可用（PATH/默认安装路径），返回版本与扩展数量"
+    }
+  ],
+  "permissions": {"allow_shell": true, "allow_file_write": false}
+}

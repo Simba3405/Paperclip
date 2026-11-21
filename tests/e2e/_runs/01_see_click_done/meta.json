@@ -1,0 +1,20 @@
+{
+  "scenario": "see_click_done",
+  "goal": "点击当前窗口里的“保存”按钮（dry-run，只验证规划与工具调用）",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_sec": 1.279,
+  "requests": 3,
+  "images": 3,
+  "vision_requests": 3,
+  "tools": [
+    "see",
+    "click"
+  ],
+  "vision_available": true,
+  "waiting_on": null,
+  "failures": [],
+  "skips": [],
+  "run_dir": "D:\\paperclip_project\\paperclip\\tests\\e2e\\_runs\\01_see_click_done"
+}

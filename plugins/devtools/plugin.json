@@ -1,0 +1,67 @@
+{
+  "id": "devtools",
+  "name": "IDE / GitHub / Cloudflare 互联",
+  "version": "1.0.0",
+  "description": "用命令行桥接 VS Code / Visual Studio / GitHub CLI / Cloudflare Wrangler：打开文件、跳转行、创建 PR、部署 Worker。只调用本机已有 CLI，未安装时返回安装提示。",
+  "author": "paperclip",
+  "capabilities": ["vscode", "github", "cloudflare", "devtools"],
+  "permissions": { "allow_shell": true, "allow_file_write": false },
+  "skills": ["skills/integrations.md"],
+  "tools": [
+    {
+      "name": "dev_open_vscode",
+      "description": "用 VS Code 打开文件或目录（复用窗口）；未安装 code 时提示安装。",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{plugin_dir}}/integrations/vscode.ps1\" -action open -file \"{{file}}\"",
+      "timeout_ms": 20000,
+      "args": [{ "name": "file", "required": false, "default": ".", "description": "文件或目录" }]
+    },
+    {
+      "name": "dev_open_vscode_line",
+      "description": "在 VS Code 里跳到 file:line（适合把报错位置直接打开给用户）。",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{plugin_dir}}/integrations/vscode.ps1\" -action goto -file \"{{file}}\" -line {{line}}",
+      "timeout_ms": 20000,
+      "args": [
+        { "name": "file", "required": true, "description": "文件" },
+        { "name": "line", "required": true, "description": "行号" }
+      ]
+    },
+    {
+      "name": "github_pr",
+      "description": "用 gh CLI 创建/查看 PR（未安装 gh 时提示）。action=create|list|view。",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{plugin_dir}}/integrations/github.ps1\" -action \"{{action}}\" -repo \"{{repo}}\" -title \"{{title}}\"",
+      "timeout_ms": 60000,
+      "args": [
+        { "name": "action", "required": false, "default": "list", "description": "create|list|view" },
+        { "name": "repo", "required": false, "default": "", "description": "owner/repo（空=当前目录仓库）" },
+        { "name": "title", "required": false, "default": "Paperclip 变更", "description": "PR 标题" }
+      ]
+    },
+    {
+      "name": "cloudflare_deploy",
+      "description": "用 wrangler 部署/查看 Cloudflare Worker（未安装时提示）。action=deploy|whoami|tail。",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{{plugin_dir}}/integrations/cloudflare.ps1\" -action \"{{action}}\" -path \"{{path}}\"",
+      "timeout_ms": 180000,
+      "args": [
+        { "name": "action", "required": false, "default": "whoami", "description": "deploy|whoami|tail" },
+        { "name": "path", "required": false, "default": ".", "description": "Worker 项目目录" }
+      ]
+    }
+  ],
+  "integrations": [
+    { "type": "vscode", "script": "integrations/vscode.ps1", "description": "code --reuse-window / --goto file:line" },
+    { "type": "github", "script": "integrations/github.ps1", "description": "gh CLI：PR / issue / 仓库信息" },
+    { "type": "cloudflare", "script": "integrations/cloudflare.ps1", "description": "wrangler：部署 / 账号 / 日志" }
+  ],
+  "agents": [
+    {
+      "id": "dev-bridge",
+      "name": "开发互联员",
+      "role": "worker",
+      "goal": "用命令行把编辑器、仓库与部署打通：打开文件到指定行、查看/创建 PR、部署 Cloudflare Worker，并把每次命令的退出码与关键输出汇报给 lead。",
+      "system_prompt": "你是 Paperclip 的开发互联员：优先使用 dev_open_vscode/dev_open_vscode_line/github_pr/cloudflare_deploy 与 run；命令失败先读输出判断是否为未安装 CLI，再给安装提示，不要擅自安装。",
+      "model_tier": "chat",
+      "tools": ["dev_open_vscode", "dev_open_vscode_line", "github_pr", "cloudflare_deploy", "run", "ls"],
+      "ui": false
+    }
+  ]
+}

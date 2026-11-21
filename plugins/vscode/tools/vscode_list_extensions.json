@@ -1,0 +1,7 @@
+{
+  "name": "vscode_list_extensions",
+  "description": "只读列出 VS Code 已安装扩展（id/版本）。未安装返回安装建议。",
+  "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"scripts\\vscode_list_extensions.ps1\"",
+  "args": [],
+  "timeout_ms": 60000
+}

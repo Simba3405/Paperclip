@@ -1,0 +1,18 @@
+{
+  "name": "download_url",
+  "description": "用 curl.exe 下载 URL 到指定目录（默认 UserData/downloads），支持断点续传/重试/超时；返回 JSON：最终路径、字节数、SHA256、耗时、backend。",
+  "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"scripts\\download_url.ps1\" -Url \"{{url}}\" -Dest \"{{dest}}\"",
+  "args": [
+    {
+      "name": "url",
+      "required": true,
+      "description": "要下载的 URL（http/https）"
+    },
+    {
+      "name": "dest",
+      "required": false,
+      "description": "目标目录，默认 UserData/downloads"
+    }
+  ],
+  "timeout_ms": 600000
+}

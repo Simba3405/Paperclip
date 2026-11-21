@@ -1,0 +1,32 @@
+{
+  "id": "echo-test",
+  "name": "Echo 测试插件",
+  "version": "1.0.0",
+  "description": "pc_tests 用 fixture：一个 powershell echo 工具、一个技能、一个 agent 预设。",
+  "author": "agent-core",
+  "capabilities": ["test", "echo"],
+  "permissions": { "allow_shell": true, "allow_file_write": false },
+  "skills": ["skills/echo.md"],
+  "tools": [
+    {
+      "name": "plugin_echo",
+      "description": "回显 text 参数（通过 powershell 执行）。",
+      "command": "powershell -NoProfile -Command \"Write-Output 'echo: {{text}}'\"",
+      "timeout_ms": 15000,
+      "args": [{ "name": "text", "required": true, "description": "要回显的文字" }]
+    }
+  ],
+  "agents": [
+    {
+      "id": "echo-agent",
+      "name": "Echo 测试员",
+      "role": "worker",
+      "goal": "只回显测试文本",
+      "system_prompt": "你是 echo 测试 agent。",
+      "model_tier": "chat",
+      "tools": ["plugin_echo"],
+      "ui": false
+    }
+  ],
+  "integrations": []
+}

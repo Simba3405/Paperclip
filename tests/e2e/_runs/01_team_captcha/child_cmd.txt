@@ -1,0 +1,7 @@
+D:\paperclip_project\paperclip\build\bin\paperclip.exe
+--dry-run
+--max-steps
+12
+看懂验证码要求，选出正确图片（团队协作：主 Agent 规划 + recon 子 Agent 看图 + 消息/黑板），dry-run 只验证链路。
+cwd=D:\paperclip_project\paperclip\tests\e2e\_runs\01_team_captcha
+config_strategy=swap build/bin/Public/config.txt

@@ -1,0 +1,5 @@
+[mock] listening on http://127.0.0.1:53738/v1  (script=error_retry_done, steps=4, fallback='DONE')
+[mock] req#01 step=1/4 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=n/a shot=n/a img=n/a status=500 reply=""
+[mock] req#02 step=2/4 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=n/a shot=ok img=ok status=200 reply="<see/>"
+[mock] req#03 step=3/4 has_image=true vision=true image_b64=669860 image_bytes=502360 sha=a3a3cf442e77 match=n/a shot=ok img=ok status=200 reply="<click target="保存"/>"
+[mock] req#04 step=4/4 has_image=true vision=true image_b64=669860 image_bytes=502360 sha=a3a3cf442e77 match=n/a shot=n/a img=n/a status=200 reply="DONE"

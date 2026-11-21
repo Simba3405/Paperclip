@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paperclip 视觉测试页</title>
+<!--
+  Paperclip 端到端测试页（单文件、UTF-8、无外部 URL/CDN、无 alert）。
+  用途：UI 自动化（UIA） + 本地视觉（OCR / Qwen2.5-VL） + 验证码链路测试。
+  关键元素都带 aria-label / alt / role，便于 UIA 按名字定位并取 bounds。
+  验证码每次刷新（以及点"换一张"）都会变化；正确答案只存在 JS 内存里，不出现在 DOM 文本中，
+  必须由 OCR / 视觉模型读出 —— 这正是本页要测的能力。
+-->
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b26;
+    --panel-2: #1c2333;
+    --border: #2a3346;
+    --text: #e6edf3;
+    --muted: #9aa7b8;
+    --accent: #2f81f7;
+    --ok: #2ea043;
+    --err: #f85149;
+    --warn: #d29922;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+  }
+  body { padding: 18px 20px 40px; }
+  .page { max-width: 1080px; margin: 0 auto; }
+  header.top { margin-bottom: 14px; }
+  header.top h1 {
+    font-size: 24px;
+    margin: 0 0 6px;
+    letter-spacing: 1px;
+  }
+  header.top h1 .logo { color: var(--accent); }
+  .hint { color: var(--muted); font-size: 13px; margin: 2px 0; }
+  .hint code, .url code {
+    background: #0a0e14;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 13px;
+    color: #8ec7ff;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px 16px;
+  }
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 17px;
+    color: #c9d6e5;
+    border-left: 4px solid var(--accent);
+    padding-left: 10px;
+  }
+  .card.wide { grid-column: 1 / -1; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 14px; color: var(--muted); margin-bottom: 5px; }
+  .field input {
+    width: 100%;
+    background: #0a0e14;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    padding: 9px 11px;
+    font-size: 16px;
+    outline: none;
+  }
+  .field input:focus, button:focus, img:focus, canvas:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(47, 129, 247, 0.35);
+    outline: none;
+  }
+  .captcha-row { display: flex; align-items: flex-end; gap: 12px; }
+  .captcha-row .field { flex: 1; margin-bottom: 0; }
+  .captcha-wrap {
+    background: #e8ecf3;
+    border-radius: 6px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #captchaImg {
+    display: block;
+    width: 160px;
+    height: 56px;
+    cursor: pointer;
+  }
+  button {
+    background: var(--accent);
+    color: #fff;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 9px 18px;
+    font-size: 15px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  button:hover { filter: brightness(1.12); }
+  button.secondary { background: var(--panel-2); border-color: var(--border); color: var(--text); }
+  button.warn { background: #6e4b12; border-color: #8a6118; color: #ffd479; }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .banner {
+    margin-top: 12px;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-size: 16px;
+    display: none;
+    border: 1px solid transparent;
+  }
+  .banner.show { display: block; }
+  .banner.ok { background: rgba(46, 160, 67, 0.16); border-color: var(--ok); color: #7ee787; }
+  .banner.err { background: rgba(248, 81, 73, 0.14); border-color: var(--err); color: #ff9d96; }
+  pre#state {
+    margin: 10px 0 0;
+    background: #0a0e14;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: #9be9a8;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    min-height: 34px;
+  }
+  .counter { color: #ffd479; font-weight: bold; }
+  .canvas-box {
+    display: flex;
+    justify-content: center;
+    background: #0a0e14;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+  }
+  #graphicsCanvas { display: block; max-width: 100%; border-radius: 6px; }
+  .order {
+    background: var(--panel-2);
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 18px;
+    color: #ffd479;
+    letter-spacing: 0.5px;
+    margin: 0;
+  }
+  .long-text {
+    margin-top: 10px;
+    font-size: 15px;
+    color: #d7e3f0;
+    line-height: 1.75;
+  }
+  footer.foot { margin-top: 26px; color: var(--muted); font-size: 13px; }
+  footer.foot ul { margin: 6px 0 0 18px; padding: 0; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <h1><span class="logo">Paperclip</span> 视觉测试页</h1>
+    <div class="hint url">当前地址：<code id="pageUrl">about:blank</code></div>
+    <div class="hint">提示：<b>每次刷新页面（或点"换一张"）验证码都会变</b>；正确验证码只存在页面脚本内存里，请用 OCR / 本地视觉模型读出。</div>
+    <div class="hint">用 UIA 可按名字定位："用户名"、"密码"、"验证码图片"、"换验证码"、"登录"、"保存"、"取消"。</div>
+  </header>
+
+  <div class="grid">
+    <!-- ================= 登录卡片 ================= -->
+    <section class="card" aria-label="登录区域">
+      <h2>登录</h2>
+      <div class="field">
+        <label for="username">用户名</label>
+        <input id="username" name="username" type="text" placeholder="用户名" autocomplete="off"
+               aria-label="用户名">
+      </div>
+      <div class="field">
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" placeholder="密码" autocomplete="off"
+               aria-label="密码">
+      </div>
+      <div class="captcha-row">
+        <div class="field">
+          <label for="captchaInput">验证码</label>
+          <input id="captchaInput" name="captcha" type="text" placeholder="验证码（4 位字母数字）"
+                 maxlength="8" autocomplete="off" aria-label="验证码输入框">
+        </div>
+        <div class="captcha-wrap" aria-label="验证码图片容器">
+          <!-- 关键：img 的 alt 与 aria-label 都是"验证码图片"，UIA 可按此名字定位并取 bounds。
+               tabindex 让元素可聚焦，部分 Chromium 版本仅对可聚焦/可交互元素暴露完整 UIA 属性。 -->
+          <img id="captchaImg" alt="验证码图片" aria-label="验证码图片" tabindex="0"
+               width="160" height="56" draggable="false">
+        </div>
+        <button id="refreshCaptchaBtn" type="button" class="secondary" name="换验证码"
+                aria-label="换验证码">换一张</button>
+      </div>
+      <div style="height:12px"></div>
+      <div class="btn-row">
+        <button id="loginBtn" type="button" name="login" aria-label="登录">登录</button>
+        <span class="hint">校验：用户名 + 密码非空，且验证码匹配（不区分大小写）</span>
+      </div>
+      <div id="loginMsg" class="banner" role="status" aria-live="polite"></div>
+      <pre id="state" aria-label="页面状态 JSON">{"ok":false,"reason":"init"}</pre>
+    </section>
+
+    <!-- ================= 按钮计数区 ================= -->
+    <section class="card" aria-label="按钮测试区域">
+      <h2>按钮点击测试</h2>
+      <p class="hint">点击下面的按钮后，<code>#state</code> 里的 <code>saved</code> / <code>canceled</code> 计数会变化，可用来验证自动化点击是否真的发生。</p>
+      <div class="btn-row" style="margin-top:14px">
+        <button id="saveBtn" type="button" name="save" aria-label="保存">保存</button>
+        <button id="cancelBtn" type="button" class="secondary" name="cancel" aria-label="取消">取消</button>
+      </div>
+      <p style="margin-top:16px">保存次数：<span id="saveCount" class="counter" aria-label="保存次数">0</span>
+        　取消次数：<span id="cancelCount" class="counter" aria-label="取消次数">0</span></p>
+      <div id="btnMsg" class="banner err" role="status" aria-live="polite"></div>
+    </section>
+
+    <!-- ================= 图形区域（VLM 场景理解） ================= -->
+    <section class="card" aria-label="图形测试区域">
+      <h2>图形区域（给视觉模型）</h2>
+      <p class="hint">红圆 + 蓝方块 + 黄三角 + 中文"图形测试"。可问 VLM："图里有什么形状？颜色分别是什么？"</p>
+      <div class="canvas-box">
+        <canvas id="graphicsCanvas" width="520" height="280" role="img"
+                aria-label="图形区域" tabindex="0"></canvas>
+      </div>
+    </section>
+
+    <!-- ================= 文本区域（OCR） ================= -->
+    <section class="card" aria-label="订单信息区域">
+      <h2>文本区域（给 OCR）</h2>
+      <p class="order" id="orderText">订单号：P20261117-8842，金额：¥1,268.00</p>
+      <p class="long-text" id="longText">
+        Paperclip 本地视觉测试文本：先用 Windows UI Automation 获取控件树，再用本地 OCR 识别文字，
+        最后由视觉语言模型理解画面。测试编号 PC-WEBUI-20261117，校验码 8842，数量 128，合计 ¥1,268.00。
+      </p>
+    </section>
+  </div>
+
+  <footer class="foot">
+    <div>本页用于端到端测试：UI 自动化（UIA）+ 本地 OCR + 本地视觉模型（Qwen2.5-VL）+ 验证码链路。</div>
+    <ul>
+      <li>验证码：canvas 绘制 → toDataURL → img（可从图片读出 4 位字符并登录）</li>
+      <li>按钮：保存 / 取消（计数在 #state）</li>
+      <li>图形：红圆 / 蓝方块 / 黄三角 / "图形测试"（VLM 形状颜色题）</li>
+      <li>文本：订单号 P20261117-8842、金额 ¥1,268.00（OCR 题）</li>
+    </ul>
+  </footer>
+</div>
+
+<script>
+"use strict";
+
+// --------------------------------------------------------------------------
+// 页面状态（唯一事实来源；同时写入 #state，便于自动化断言）
+// --------------------------------------------------------------------------
+var state = {
+  ok: false,
+  reason: "init",
+  user: "",
+  saved: 0,
+  canceled: 0,
+  loginAttempts: 0,
+  captchaChanged: 0
+};
+
+var captchaAnswer = "";   // 只在 JS 内存里，不写入 DOM 文本
+
+function renderState() {
+  var el = document.getElementById("state");
+  el.textContent = JSON.stringify(state);   // 单行 JSON，方便自动化解析、也节省页面高度
+}
+function setBanner(id, text, kind) {
+  var el = document.getElementById(id);
+  el.textContent = text;
+  el.className = "banner show " + (kind || "err");
+}
+function hideBanner(id) {
+  var el = document.getElementById(id);
+  el.className = "banner";
+  el.textContent = "";
+}
+
+// --------------------------------------------------------------------------
+// 验证码：canvas 画 4 位随机字母数字（含干扰线/点/倾斜），toDataURL 塞进 <img>
+// --------------------------------------------------------------------------
+var CAPTCHA_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";  // 去掉易混的 I O 0 1
+
+function randomCaptcha(length) {
+  var out = "";
+  var buf = new Uint32Array(length);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(buf);
+  } else {
+    for (var i = 0; i < length; i++) buf[i] = Math.floor(Math.random() * 4294967295);
+  }
+  for (var j = 0; j < length; j++) out += CAPTCHA_CHARS.charAt(buf[j] % CAPTCHA_CHARS.length);
+  return out;
+}
+
+function drawCaptcha() {
+  captchaAnswer = randomCaptcha(4);
+
+  var canvas = document.createElement("canvas");
+  canvas.width = 160;
+  canvas.height = 56;
+  var ctx = canvas.getContext("2d");
+
+  // 背景
+  ctx.fillStyle = "#eef2f8";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // 干扰线
+  var colors = ["#7f8ea3", "#b0b8c4", "#9aa7b8", "#8a95a6"];
+  for (var i = 0; i < 5; i++) {
+    ctx.strokeStyle = colors[i % colors.length];
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(Math.random() * 160, Math.random() * 56);
+    ctx.bezierCurveTo(Math.random() * 160, Math.random() * 56,
+                      Math.random() * 160, Math.random() * 56,
+                      Math.random() * 160, Math.random() * 56);
+    ctx.stroke();
+  }
+
+  // 干扰点
+  for (var d = 0; d < 45; d++) {
+    ctx.fillStyle = "rgba(90, 100, 115, 0.55)";
+    ctx.fillRect(Math.random() * 160, Math.random() * 56, 1.6, 1.6);
+  }
+
+  // 字符（每个字符随机倾斜/位移/颜色）
+  for (var c = 0; c < captchaAnswer.length; c++) {
+    var ch = captchaAnswer.charAt(c);
+    ctx.save();
+    var cx = 20 + c * 34;
+    var cy = 30 + (Math.random() * 6 - 3);
+    ctx.translate(cx, cy);
+    ctx.rotate((Math.random() * 0.5 - 0.25));
+    ctx.font = "bold " + (28 + Math.floor(Math.random() * 8)) + "px Consolas, 'Courier New', monospace";
+    ctx.fillStyle = ["#1f2a3a", "#243b55", "#34495e", "#2c3e50"][Math.floor(Math.random() * 4)];
+    ctx.textBaseline = "middle";
+    ctx.fillText(ch, -10, 0);
+    ctx.restore();
+  }
+
+  // 顶部/底部细线，增加识别难度
+  ctx.strokeStyle = "#c3ccda";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, 4);
+  ctx.lineTo(160, 6);
+  ctx.moveTo(0, 52);
+  ctx.lineTo(160, 50);
+  ctx.stroke();
+
+  var img = document.getElementById("captchaImg");
+  img.src = canvas.toDataURL("image/png");
+  state.captchaChanged += 1;
+  renderState();
+}
+
+// --------------------------------------------------------------------------
+// 登录
+// --------------------------------------------------------------------------
+function attemptLogin() {
+  var username = document.getElementById("username").value.trim();
+  var password = document.getElementById("password").value;
+  var captchaInput = document.getElementById("captchaInput").value.trim();
+
+  state.loginAttempts += 1;
+  state.user = username;
+
+  if (!username) {
+    state.ok = false;
+    state.reason = "请填写用户名";
+    setBanner("loginMsg", "请填写用户名", "err");
+    renderState();
+    return;
+  }
+  if (!password) {
+    state.ok = false;
+    state.reason = "请填写密码";
+    setBanner("loginMsg", "请填写密码", "err");
+    renderState();
+    return;
+  }
+  var expected = captchaAnswer.toUpperCase();
+  var got = captchaInput.toUpperCase();
+  if (!got) {
+    state.ok = false;
+    state.reason = "请填写验证码";
+    setBanner("loginMsg", "请填写验证码", "err");
+    renderState();
+    return;
+  }
+  if (got !== expected) {
+    state.ok = false;
+    state.reason = "验证码错误";
+    setBanner("loginMsg", "验证码错误，请重新输入或换一张", "err");
+    renderState();
+    return;
+  }
+
+  state.ok = true;
+  state.reason = "登录成功";
+  setBanner("loginMsg", "登录成功（欢迎，" + username + "）", "ok");
+  renderState();
+}
+
+// --------------------------------------------------------------------------
+// 保存 / 取消
+// --------------------------------------------------------------------------
+function bindClicks() {
+  var saveBtn = document.getElementById("saveBtn");
+  var cancelBtn = document.getElementById("cancelBtn");
+  saveBtn.addEventListener("click", function () {
+    state.saved += 1;
+    document.getElementById("saveCount").textContent = String(state.saved);
+    setBanner("btnMsg", "已保存（saved=" + state.saved + "）", "ok");
+    renderState();
+  });
+  cancelBtn.addEventListener("click", function () {
+    state.canceled += 1;
+    document.getElementById("cancelCount").textContent = String(state.canceled);
+    setBanner("btnMsg", "已取消（canceled=" + state.canceled + "）", "ok");
+    renderState();
+  });
+  document.getElementById("loginBtn").addEventListener("click", attemptLogin);
+  document.getElementById("refreshCaptchaBtn").addEventListener("click", function () {
+    hideBanner("loginMsg");
+    drawCaptcha();
+  });
+  document.getElementById("captchaImg").addEventListener("click", function () {
+    hideBanner("loginMsg");
+    drawCaptcha();
+  });
+  // 回车提交登录
+  ["username", "password", "captchaInput"].forEach(function (id) {
+    document.getElementById(id).addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); attemptLogin(); }
+    });
+  });
+}
+
+// --------------------------------------------------------------------------
+// 图形区域：红圆 + 蓝方块 + 黄三角 + 中文"图形测试"
+// --------------------------------------------------------------------------
+function drawGraphics() {
+  var canvas = document.getElementById("graphicsCanvas");
+  var ctx = canvas.getContext("2d");
+  var W = canvas.width, H = canvas.height;
+
+  // 背景
+  ctx.fillStyle = "#101722";
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "#2a3346";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, W - 2, H - 2);
+
+  // 红圆
+  ctx.beginPath();
+  ctx.arc(120, 105, 62, 0, Math.PI * 2);
+  ctx.fillStyle = "#e53935";
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "#ff8a80";
+  ctx.stroke();
+
+  // 蓝方块
+  ctx.fillStyle = "#1e88e5";
+  ctx.fillRect(250, 48, 118, 118);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "#82b1ff";
+  ctx.strokeRect(250, 48, 118, 118);
+
+  // 黄三角
+  ctx.beginPath();
+  ctx.moveTo(455, 48);
+  ctx.lineTo(392, 160);
+  ctx.lineTo(515, 160);
+  ctx.closePath();
+  ctx.fillStyle = "#fdd835";
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "#fff59d";
+  ctx.stroke();
+
+  // 中文文字
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 34px 'Microsoft YaHei', 'Segoe UI', sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("图形测试", W / 2, 235);
+}
+
+// --------------------------------------------------------------------------
+// 启动
+// --------------------------------------------------------------------------
+function init() {
+  document.getElementById("pageUrl").textContent = window.location.href;
+  bindClicks();
+  drawCaptcha();
+  drawGraphics();
+  document.getElementById("saveCount").textContent = "0";
+  document.getElementById("cancelCount").textContent = "0";
+  renderState();
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", init);
+} else {
+  init();
+}
+</script>
+</body>
+</html>

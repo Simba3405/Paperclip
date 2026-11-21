@@ -1,0 +1,12 @@
+{
+  "id": "download",
+  "name": "下载管家",
+  "version": "0.1.0",
+  "description": "把 URL 下载到 UserData/downloads：curl 断点续传/重试/超时，校验大小与 SHA256，按类型归档并生成整理报告。",
+  "author": "paperclip",
+  "license": "MIT",
+  "capabilities": ["download", "organize", "verify"],
+  "skills": ["skills/download.md", "skills/verify.md"],
+  "integrations": [],
+  "permissions": {"allow_shell": true, "allow_file_write": true}
+}

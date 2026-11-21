@@ -1,0 +1,37 @@
+{
+  "name": "error_retry_done",
+  "description": "容错闭环：第 1 次模型调用注入 HTTP 500，Agent 内部退避重试后恢复，继续 see → click → DONE。",
+  "goal": "模型抖动后继续完成任务：查看屏幕并点击“保存”（dry-run）",
+  "max_steps": 8,
+  "fallback_reply": "DONE",
+  "steps": [
+    {
+      "status": 500,
+      "reply": "",
+      "note": "第 1 次模型调用注入 500，应触发 Agent 内部重试（等待约 1s）"
+    },
+    {
+      "reply": "<see/>",
+      "note": "重试请求成功，返回 see",
+      "screenshot": true
+    },
+    {
+      "reply": "<click target=\"保存\"/>",
+      "note": "点击保存",
+      "screenshot": true
+    },
+    {
+      "reply": "DONE"
+    }
+  ],
+  "expect": {
+    "exit_code": 0,
+    "done": true,
+    "tool_sequence": ["see", "click"],
+    "request_count": 4,
+    "min_server_errors": 1,
+    "screenshot_requests": [1, 2, 3, 4],
+    "min_screenshots": 2,
+    "request_contains": ["保存"]
+  }
+}

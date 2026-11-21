@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Paperclip Parity Form</title>
+<h1>Settings</h1>
+<form id="settings">
+  <label for="alias">Display name</label>
+  <input id="alias" required>
+  <button id="save">Save</button>
+</form>
+<p id="status" role="status">Pending</p>
+<script>
+document.querySelector('#alias').addEventListener('input', () => {
+  document.querySelector('#status').textContent = 'Editing: ' + document.querySelector('#alias').value;
+});
+document.querySelector('#settings').addEventListener('submit', (event) => {
+  event.preventDefault();
+  document.querySelector('#status').textContent = 'Saved: ' + document.querySelector('#alias').value;
+});
+</script>

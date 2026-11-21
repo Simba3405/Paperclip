@@ -1,0 +1,4 @@
+[mock] listening on http://127.0.0.1:53749/v1  (script=see_click_done, steps=3, fallback='DONE')
+[mock] req#01 step=1/3 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=ok shot=n/a img=n/a status=200 reply="<see/>"
+[mock] req#02 step=2/3 has_image=true vision=true image_b64=669860 image_bytes=502360 sha=a3a3cf442e77 match=n/a shot=ok img=ok status=200 reply="<click target="保存"/>"
+[mock] req#03 step=3/3 has_image=true vision=true image_b64=669860 image_bytes=502360 sha=a3a3cf442e77 match=n/a shot=n/a img=n/a status=200 reply="已完成：保存按钮已点击 DONE"

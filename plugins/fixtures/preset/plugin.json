@@ -1,0 +1,24 @@
+{
+  "id": "preset-test",
+  "name": "预设测试插件",
+  "version": "0.1.0",
+  "description": "pc_tests 用 fixture：只包含 agent 预设与技能（用于 spawnPreset 测试）。",
+  "author": "agent-core",
+  "capabilities": ["test", "preset"],
+  "permissions": { "allow_shell": false, "allow_file_write": false },
+  "skills": ["skills/preset.md"],
+  "tools": [],
+  "agents": [
+    {
+      "id": "probe-agent",
+      "name": "预设测试 Agent",
+      "role": "recon",
+      "goal": "观察指定区域并汇报",
+      "system_prompt": "你是 fixture 预设 agent，只用于测试 spawnPreset。",
+      "model_tier": "recon",
+      "tools": ["see"],
+      "ui": false
+    }
+  ],
+  "integrations": []
+}

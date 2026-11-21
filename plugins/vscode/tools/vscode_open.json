@@ -1,0 +1,19 @@
+{
+  "name": "vscode_open",
+  "description": "用 VS Code 打开文件/目录（--reuse-window），可选定位到行（--goto file:line）。未安装返回安装建议。",
+  "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"scripts\\vscode_open.ps1\" -Path \"{{path}}\" -Line \"{{line}}\"",
+  "args": [
+    {
+      "name": "path",
+      "required": true,
+      "description": "要打开的文件或目录（绝对路径）"
+    },
+    {
+      "name": "line",
+      "required": false,
+      "description": "定位行号（仅文件路径有效，0=不定位）",
+      "default": "0"
+    }
+  ],
+  "timeout_ms": 60000
+}

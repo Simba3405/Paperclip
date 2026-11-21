@@ -1,0 +1,7 @@
+D:\paperclip_project\paperclip\build\bin\paperclip.exe
+--dry-run
+--max-steps
+8
+模型抖动后继续完成任务：查看屏幕并点击“保存”（dry-run）
+cwd=D:\paperclip_project\paperclip\tests\e2e\_runs\01_error_retry_done
+config_strategy=swap build/bin/Public/config.txt

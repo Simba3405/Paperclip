@@ -1,0 +1,20 @@
+{
+  "id": "mcpdemo",
+  "name": "MCP 外挂程序示例",
+  "version": "1.0.0",
+  "description": "演示「插件即可外挂程序」：manifest 的 mcp 块可让插件自带一个 MCP stdio server（任意 exe/py/bat），PluginManager 启动它并把工具注册成 mcp__mcpdemo__*。",
+  "author": "agent-core",
+  "capabilities": ["mcp", "external-program", "example"],
+  "permissions": { "allow_shell": true, "allow_file_write": false },
+  "skills": ["skills/mcp.md"],
+  "tools": [],
+  "agents": [],
+  "integrations": [],
+  "mcp": {
+    "command": "python",
+    "args": ["../../../tests/fixtures/fake_mcp_server.py"],
+    "env": { "PC_FAKE_MCP_PREFIX": "" },
+    "autoStart": true,
+    "timeoutMs": 20000
+  }
+}

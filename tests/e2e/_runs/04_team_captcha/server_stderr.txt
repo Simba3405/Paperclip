@@ -1,0 +1,7 @@
+[mock] listening on http://127.0.0.1:53761/v1  (script=team_captcha, steps=5, fallback='DONE')
+[mock] req#01 step=1/5 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=ok shot=n/a img=ok status=200 reply="<describe/><vlm prompt="这个验证码要求点击什么？" region="0,0,960,540" model="vision"/>"
+[mock] req#02 step=2/5 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=n/a shot=n/a img=ok status=200 reply="<spawn name="recon1" role="recon" region="0,0,1920,400">读页面提示文字</spawn><wait nam"
+[mock] req#03 step=3/5 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=n/a shot=n/a img=ok status=200 reply="<vlm prompt="读一下这块区域里的提示文字" region="0,0,1920,400" model="vision"/>"
+[mock] req#04 step=4/5 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=n/a shot=n/a img=n/a status=200 reply="<send to="lead" text="验证码要求选包含红绿灯的图片"/><done/>"
+[mock] req#05 step=5/5 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=n/a shot=n/a img=n/a status=200 reply="<board_set key="captcha.answer" text="红绿灯"/><done>任务完成</done>"
+[mock] req#06 step=-/5 has_image=true vision=true image_b64=334930 image_bytes=251180 sha=a3a3cf442e77 match=n/a shot=n/a img=n/a status=200 reply="DONE"

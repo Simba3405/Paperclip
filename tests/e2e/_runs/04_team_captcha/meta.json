@@ -1,0 +1,25 @@
+{
+  "scenario": "team_captcha",
+  "goal": "看懂验证码要求，选出正确图片（团队协作：主 Agent 规划 + recon 子 Agent 看图 + 消息/黑板），dry-run 只验证链路。",
+  "passed": true,
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_sec": 0.7,
+  "requests": 6,
+  "images": 6,
+  "vision_requests": 6,
+  "tools": [
+    "describe",
+    "vlm",
+    "spawn",
+    "wait",
+    "vlm",
+    "send",
+    "board_set"
+  ],
+  "vision_available": true,
+  "waiting_on": "agent-core: <vlm>/<send>/<board_set> 团队工具（工具未落地前本场景预期 FAIL，落地后复跑应 PASS）",
+  "failures": [],
+  "skips": [],
+  "run_dir": "D:\\paperclip_project\\paperclip\\tests\\e2e\\_runs\\04_team_captcha"
+}
