@@ -270,24 +270,64 @@ public:
                            "已保存的 Key 不会显示，留空表示保持原值。"),
             self));
 
-        auto* addBox = new QGroupBox(QStringLiteral("添加供应商"), self);
-        auto* addLayout = new QHBoxLayout(addBox);
-        addLayout->addWidget(new QLabel(QStringLiteral("内置预设"), addBox));
+        auto* addBox = new QGroupBox(QStringLiteral("添加供应商 / 预设"), self);
+        auto* addLayout = new QVBoxLayout(addBox);
+        auto* addRow = new QHBoxLayout();
+        addRow->addWidget(new QLabel(QStringLiteral("内置预设"), addBox));
         presetCombo_ = new QComboBox(addBox);
         presetCombo_->setMinimumWidth(230);
-        addLayout->addWidget(presetCombo_);
+        addRow->addWidget(presetCombo_);
         presetAddButton_ = new QPushButton(QStringLiteral("添加预设"), addBox);
-        addLayout->addWidget(presetAddButton_);
-        addLayout->addSpacing(10);
-        addLayout->addWidget(new QLabel(QStringLiteral("本地模型"), addBox));
+        addRow->addWidget(presetAddButton_);
+        addRow->addSpacing(10);
+        addRow->addWidget(new QLabel(QStringLiteral("本地模型"), addBox));
         localCombo_ = new QComboBox(addBox);
         localCombo_->setMinimumWidth(230);
-        addLayout->addWidget(localCombo_);
+        addRow->addWidget(localCombo_);
         localAddButton_ = new QPushButton(QStringLiteral("添加本地模型"), addBox);
-        addLayout->addWidget(localAddButton_);
-        addLayout->addStretch(1);
+        addRow->addWidget(localAddButton_);
+        addRow->addStretch(1);
         auto* customButton = new QPushButton(QStringLiteral("自定义 API…"), addBox);
-        addLayout->addWidget(customButton);
+        addRow->addWidget(customButton);
+        addLayout->addLayout(addRow);
+
+        // Legacy Studio's "known API" menu lists the common presets explicitly.
+        // They are all editable after being added; clicking an existing one only
+        // scrolls to its card and never rewrites the stored base URL/key/models.
+        auto* quickRow = new QHBoxLayout();
+        quickRow->addWidget(new QLabel(QStringLiteral("常用预设"), addBox));
+        const char* kQuickPresetIds[] = {"deepseek", "openai", "openrouter", "zhipu",
+                                         "paperclip-local", "paperclip-local-vl"};
+        for (const char* id : kQuickPresetIds) {
+            const Provider* tmpl = nullptr;
+            for (const Provider& preset : defaultProviderTemplates())
+                if (preset.id == id) {
+                    tmpl = &preset;
+                    break;
+                }
+            if (!tmpl) continue;
+            const std::string idText(id);
+            QString label;
+            if (idText == "deepseek") label = QStringLiteral("DeepSeek");
+            else if (idText == "openai") label = QStringLiteral("OpenAI");
+            else if (idText == "openrouter") label = QStringLiteral("OpenRouter");
+            else if (idText == "zhipu") label = QStringLiteral("智谱 GLM");
+            else if (idText == "paperclip-local") label = QStringLiteral("本地文本");
+            else if (idText == "paperclip-local-vl") label = QStringLiteral("本地视觉");
+            else label = tmpl->label.empty() ? qs(id) : qs(tmpl->label);
+            auto* quick = new QPushButton(label, addBox);
+            quick->setToolTip(QStringLiteral("添加 %1 预设；已存在时只定位到可编辑卡片，不覆盖现有配置。")
+                                  .arg(label));
+            QObject::connect(quick, &QPushButton::clicked, self, [this, id] { quickPreset(id); });
+            quickPresetButtons_.push_back({id, quick});
+            quickRow->addWidget(quick);
+        }
+        quickRow->addStretch(1);
+        addLayout->addLayout(quickRow);
+        addLayout->addWidget(makeMuted(
+            QStringLiteral("预设只填充 Base URL 与候选模型：添加后可直接编辑，Key 需自行填写；"
+                           "已有供应商不会被自动覆盖。"),
+            addBox));
         root->addWidget(addBox);
 
         auto* scroll = new QScrollArea(self);
@@ -408,6 +448,7 @@ private:
         QCheckBox* enabled = nullptr;
         QLabel* keyState = nullptr;
         QLabel* status = nullptr;
+        QFrame* card = nullptr;
     };
 
     void addProviderCard(const Provider& provider) {
@@ -425,6 +466,7 @@ private:
 
         Row row;
         row.id = provider.id;
+        row.card = card;
 
         auto* titleRow = new QHBoxLayout();
         auto* nameLabel = new QLabel(providerDisplayName(provider), card);
@@ -575,6 +617,15 @@ private:
             localCombo_->addItem(QStringLiteral("%1  (%2)").arg(label, qs(preset.id)), qs(preset.id));
         }
         localAddButton_->setEnabled(localCombo_->count() > 0);
+
+        for (const auto& entry : quickPresetButtons_) {
+            const bool exists = ctx.config().provider(entry.first) != nullptr;
+            entry.second->setToolTip(
+                exists ? QStringLiteral("「%1」已存在：点击定位到可编辑卡片，不会覆盖现有配置。")
+                             .arg(qs(entry.first))
+                       : QStringLiteral("添加内置预设「%1」；添加后可编辑 Base URL / Key / 模型。")
+                             .arg(qs(entry.first)));
+        }
     }
 
     std::string nextCustomId() const {
@@ -603,6 +654,53 @@ private:
             ctx.notify(QStringLiteral("已添加供应商「%1」。").arg(qs(id)), false);
         }
         reload();
+    }
+
+    void quickPreset(const std::string& id) {
+        if (const Provider* existing = ctx.config().provider(id)) {
+            // Never rewrite an existing provider from a preset. Scroll to its
+            // editable card instead so the user can change fields explicitly.
+            for (const Row& row : rows_) {
+                if (row.id == id && row.card) {
+                    scroll_->ensureWidgetVisible(row.card);
+                    break;
+                }
+            }
+            const QString name = existing->label.empty() ? qs(id) : qs(existing->label);
+            ctx.notify(QStringLiteral("预设「%1」已存在，已定位到下方可编辑卡片（未覆盖现有配置）。")
+                           .arg(name),
+                       false);
+            return;
+        }
+
+        Provider preset;
+        bool found = false;
+        for (const Provider& candidate : defaultProviderTemplates()) {
+            if (candidate.id == id) {
+                preset = candidate;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return;
+        if (!apply()) return;
+
+        ctx.config().setProvider(preset);
+        if (!ctx.save()) {
+            lastError_ = qs(ctx.lastError());
+            ctx.notify(QStringLiteral("保存失败：") + lastError_, true);
+            return;
+        }
+        lastError_.clear();
+        const QString name = preset.label.empty() ? qs(id) : qs(preset.label);
+        ctx.notify(QStringLiteral("已添加预设「%1」，请填写 API Key 后保存此行。").arg(name), false);
+        reload();
+        for (const Row& row : rows_) {
+            if (row.id == id && row.card) {
+                scroll_->ensureWidgetVisible(row.card);
+                break;
+            }
+        }
     }
 
     void addPreset() {
@@ -734,6 +832,7 @@ private:
     QComboBox* localCombo_ = nullptr;
     QPushButton* presetAddButton_ = nullptr;
     QPushButton* localAddButton_ = nullptr;
+    std::vector<std::pair<std::string, QPushButton*>> quickPresetButtons_;
     std::vector<Row> rows_;
     bool seededTemplates_ = false;
     bool building_ = false;
@@ -1142,14 +1241,20 @@ public:
         appearanceForm->addRow(QStringLiteral("主题"), theme_);
         language_ = new QComboBox(appearance);
         language_->addItem(QStringLiteral("中文"), QStringLiteral("zh"));
-        language_->addItem(QStringLiteral("English"), QStringLiteral("en"));
+        language_->addItem(QStringLiteral("English（占位）"), QStringLiteral("en"));
         appearanceForm->addRow(QStringLiteral("界面语言"), language_);
         style_ = new QComboBox(appearance);
         style_->addItem(QStringLiteral("标准"), QStringLiteral("0"));
         style_->addItem(QStringLiteral("紧凑"), QStringLiteral("1"));
         appearanceForm->addRow(QStringLiteral("窗口风格"), style_);
+        liveVision_ = new QCheckBox(QStringLiteral("UI 识别预览（实时画面）"), appearance);
+        appearanceForm->addRow(QString(), liveVision_);
         animations_ = new QCheckBox(QStringLiteral("启用界面动画"), appearance);
         appearanceForm->addRow(QString(), animations_);
+        appearanceForm->addRow(makeMuted(
+            QStringLiteral("主题 / 语言 / 风格 / 动画修改后立即应用到宿主窗口并写入配置（与旧版 Studio 一致）；"
+                           "“UI 识别预览”只切换当前运行状态，不写入配置文件。"),
+            appearance));
         page->addWidget(appearance);
 
         // --- Browser automation --------------------------------------------
@@ -1246,9 +1351,34 @@ public:
             ctx.notify(QStringLiteral("已刷新基础设置。"), false);
         });
         QObject::connect(saveButton, &QPushButton::clicked, self, [this] { save(); });
+
+        // Legacy Studio applies and persists appearance/browser changes
+        // immediately; keep that workflow instead of requiring "保存基础设置".
+        const auto onAppearanceChanged = [this] { persistAppearance(); };
+        QObject::connect(theme_, QOverload<int>::of(&QComboBox::currentIndexChanged), self,
+                         [onAppearanceChanged](int) { onAppearanceChanged(); });
+        QObject::connect(language_, QOverload<int>::of(&QComboBox::currentIndexChanged), self,
+                         [onAppearanceChanged](int) { onAppearanceChanged(); });
+        QObject::connect(style_, QOverload<int>::of(&QComboBox::currentIndexChanged), self,
+                         [onAppearanceChanged](int) { onAppearanceChanged(); });
+        QObject::connect(animations_, &QCheckBox::toggled, self,
+                         [onAppearanceChanged](bool) { onAppearanceChanged(); });
+        QObject::connect(liveVision_, &QCheckBox::toggled, self, [this](bool enabled) {
+            if (updating_) return;
+            if (liveVisionCb_) liveVisionCb_(enabled);
+            ctx.notify(enabled ? QStringLiteral("已开启 UI 识别预览（仅本次运行）。")
+                               : QStringLiteral("已关闭 UI 识别预览（仅本次运行）。"),
+                       false);
+        });
+        QObject::connect(browserEnabled_, &QCheckBox::toggled, self, [this](bool) {
+            if (updating_) return;
+            applyBrowserFields();
+            persistOptions(QStringLiteral("浏览器自动化设置已保存。"));
+        });
     }
 
     void reload() {
+        updating_ = true;
         const Config& config = ctx.config();
         setComboByData(theme_, qs(config.optStr("studio_theme", "system")));
         setComboByData(language_, qs(config.optStr("ui_language", "zh")));
@@ -1279,21 +1409,16 @@ public:
 
         setComboByData(localVisionTier_, qs(config.visionModelTier()), 0);
         localVisionPath_->setText(qs(config.vision().localModelPath));
+        updating_ = false;
+        // Host may need to re-apply the loaded palette/density.
+        emitAppearance();
     }
 
     bool apply() {
+        applyAppearanceFields();
+        applyBrowserFields();
+
         Config& config = ctx.config();
-        config.setOption("studio_theme", ss(theme_->currentData().toString()));
-        config.setOption("ui_language", ss(language_->currentData().toString()));
-        config.setOption("ui_compact", ss(style_->currentData().toString()));
-        config.setOption("ui_animations", animations_->isChecked() ? "1" : "0");
-
-        BrowserConfig browser = config.browser();
-        browser.enabled = browserEnabled_->isChecked();
-        config.setBrowser(browser);
-        config.setOption("browser_automation", browser.enabled ? "1" : "0");
-        config.setOption("browser_enabled", browser.enabled ? "1" : "0");
-
         AgentConfig& agent = config.agent();
         agent.dryRun = dryRun_->isChecked();
         agent.autoVerify = autoVerify_->isChecked();
@@ -1338,13 +1463,75 @@ public:
 
     QString lastError() const { return lastError_; }
 
+    void setAppearanceCallback(BasicSettingsPanel::AppearanceCallback callback) {
+        appearanceCb_ = std::move(callback);
+        emitAppearance();
+    }
+
+    void setLiveVisionCallback(BasicSettingsPanel::LiveVisionCallback callback) {
+        liveVisionCb_ = std::move(callback);
+        if (liveVisionCb_) liveVisionCb_(liveVisionEnabled());
+    }
+
+    bool liveVisionEnabled() const { return liveVision_ && liveVision_->isChecked(); }
+
+    void setLiveVisionEnabled(bool enabled) {
+        if (!liveVision_) return;
+        QSignalBlocker blocker(liveVision_);
+        liveVision_->setChecked(enabled);
+    }
+
 private:
+    void applyAppearanceFields() {
+        Config& config = ctx.config();
+        config.setOption("studio_theme", ss(theme_->currentData().toString()));
+        config.setOption("ui_language", ss(language_->currentData().toString()));
+        config.setOption("ui_compact", ss(style_->currentData().toString()));
+        config.setOption("ui_animations", animations_->isChecked() ? "1" : "0");
+    }
+
+    void applyBrowserFields() {
+        Config& config = ctx.config();
+        BrowserConfig browser = config.browser();
+        browser.enabled = browserEnabled_->isChecked();
+        config.setBrowser(browser);
+        config.setOption("browser_automation", browser.enabled ? "1" : "0");
+        config.setOption("browser_enabled", browser.enabled ? "1" : "0");
+    }
+
+    void emitAppearance() const {
+        if (!appearanceCb_ || !theme_ || !language_ || !style_ || !animations_) return;
+        appearanceCb_(qs(ss(theme_->currentData().toString())),
+                      qs(ss(language_->currentData().toString())),
+                      style_->currentData().toString() == QStringLiteral("1"),
+                      animations_->isChecked());
+    }
+
+    bool persistOptions(const QString& message) {
+        if (!ctx.save()) {
+            lastError_ = qs(ctx.lastError());
+            ctx.notify(QStringLiteral("保存失败：") + lastError_, true);
+            return false;
+        }
+        lastError_.clear();
+        ctx.notify(message, false);
+        return true;
+    }
+
+    void persistAppearance() {
+        if (updating_) return;
+        applyAppearanceFields();
+        emitAppearance();
+        persistOptions(QStringLiteral("外观设置已保存。"));
+    }
+
     SettingsContext& ctx;
     QWidget* self = nullptr;
     QComboBox* theme_ = nullptr;
     QComboBox* language_ = nullptr;
     QComboBox* style_ = nullptr;
     QCheckBox* animations_ = nullptr;
+    QCheckBox* liveVision_ = nullptr;
     QCheckBox* browserEnabled_ = nullptr;
     QCheckBox* dryRun_ = nullptr;
     QCheckBox* autoVerify_ = nullptr;
@@ -1363,6 +1550,9 @@ private:
     QCheckBox* webDdgFallback_ = nullptr;
     QComboBox* localVisionTier_ = nullptr;
     QLineEdit* localVisionPath_ = nullptr;
+    BasicSettingsPanel::AppearanceCallback appearanceCb_;
+    BasicSettingsPanel::LiveVisionCallback liveVisionCb_;
+    bool updating_ = false;
     QString lastError_;
 };
 
@@ -1378,6 +1568,14 @@ void BasicSettingsPanel::reload() { impl_->reload(); }
 bool BasicSettingsPanel::apply() { return impl_->apply(); }
 bool BasicSettingsPanel::save() { return impl_->save(); }
 QString BasicSettingsPanel::lastError() const { return impl_->lastError(); }
+void BasicSettingsPanel::setAppearanceCallback(AppearanceCallback callback) {
+    impl_->setAppearanceCallback(std::move(callback));
+}
+void BasicSettingsPanel::setLiveVisionCallback(LiveVisionCallback callback) {
+    impl_->setLiveVisionCallback(std::move(callback));
+}
+bool BasicSettingsPanel::liveVisionEnabled() const { return impl_->liveVisionEnabled(); }
+void BasicSettingsPanel::setLiveVisionEnabled(bool enabled) { impl_->setLiveVisionEnabled(enabled); }
 
 // ===========================================================================
 // SettingsPanel
@@ -1512,6 +1710,14 @@ const SettingsContext& SettingsPanel::context() const { return impl_->ctx; }
 ProviderSettingsPanel* SettingsPanel::providerPanel() const { return impl_->provider; }
 TierRoutingPanel* SettingsPanel::tierPanel() const { return impl_->tier; }
 BasicSettingsPanel* SettingsPanel::basicPanel() const { return impl_->basic; }
+void SettingsPanel::setAppearanceCallback(BasicSettingsPanel::AppearanceCallback callback) {
+    impl_->basic->setAppearanceCallback(std::move(callback));
+}
+void SettingsPanel::setLiveVisionCallback(BasicSettingsPanel::LiveVisionCallback callback) {
+    impl_->basic->setLiveVisionCallback(std::move(callback));
+}
+bool SettingsPanel::liveVisionEnabled() const { return impl_->basic->liveVisionEnabled(); }
+void SettingsPanel::setLiveVisionEnabled(bool enabled) { impl_->basic->setLiveVisionEnabled(enabled); }
 void SettingsPanel::setStatusCallback(SettingsContext::StatusCallback callback) {
     impl_->external = std::move(callback);
 }

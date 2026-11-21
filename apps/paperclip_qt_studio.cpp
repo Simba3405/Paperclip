@@ -97,7 +97,7 @@ QString chatBlock(const QString& who, const QString& text, const QString& color,
                        "</p>")
             .arg(color, who.toHtmlEscaped(), time);
     const QString content =
-        QStringLiteral("<p style='margin:0 0 6px 0;color:#1F2937;'>%1</p>").arg(body);
+        QStringLiteral("<p style='margin:0 0 6px 0;'>%1</p>").arg(body);
     return header + content;
 }
 
@@ -149,15 +149,16 @@ class StudioWindow : public QMainWindow {
 public:
     explicit StudioWindow(QString cliPath, QWidget* parent = nullptr)
         : QMainWindow(parent), m_cliPath(std::move(cliPath)) {
-        setWindowTitle(QStringLiteral("Paperclip Qt Studio"));
-        setMinimumSize(1024, 680);
-        resize(1280, 860);
-        buildStyle();
+        setWindowTitle(QStringLiteral("Paperclip"));
+        setMinimumSize(960, 660);
+        resize(1280, 820);
         buildUi();
-        appendChat(QStringLiteral("Paperclip"),
-                   QStringLiteral("Qt Studio 已就绪。左侧调用正式 CLI 做本地窗口导航；"
-                                  "中央输入任务目标即可运行 Agent。默认 dry-run，不会注入真实输入。"),
-                   QStringLiteral("#0F766E"));
+        pc::Config appearance;
+        pc::ConfigStore appearanceStore(appearance);
+        appearanceStore.load(false);
+        applyAppearance(QString::fromStdString(appearance.optStr("studio_theme", "system")),
+                        appearance.optBool("ui_compact", false),
+                        appearance.optBool("ui_animations", true));
         appendActivity(QStringLiteral("Paperclip Qt Studio 启动（Qt Widgets 前端）"));
         if (!m_cliEdit->text().trimmed().isEmpty()) {
             appendActivity(QStringLiteral("[CLI] ") + m_cliEdit->text().trimmed());
@@ -175,6 +176,26 @@ public:
             (*slot)->terminate();
             if (!(*slot)->waitForFinished(300)) (*slot)->kill();
         }
+    }
+
+    bool verifyWorkbench() {
+        auto* presets = findChild<QPushButton*>(QStringLiteral("taskPresets"));
+        auto* tools = findChild<QPushButton*>(QStringLiteral("toggleInspector"));
+        auto* inspector = findChild<QTabWidget*>(QStringLiteral("inspector"));
+        if (!presets || !presets->menu() || presets->menu()->actions().size() != 4 ||
+            !tools || !inspector || !inspector->isHidden()) return false;
+        for (auto* action : presets->menu()->actions()) {
+            m_input->setPlainText(QStringLiteral("草稿"));
+            action->trigger();
+            if (!m_input->toPlainText().startsWith(QStringLiteral("草稿\n\n")) ||
+                m_input->textCursor().selectedText() != QStringLiteral("[填写目标]") || m_taskProc)
+                return false;
+        }
+        m_input->clear();
+        tools->click();
+        if (inspector->isHidden()) return false;
+        tools->click();
+        return inspector->isHidden() && m_taskDryRun->isChecked();
     }
 
     void seedSmokeContent() {
@@ -211,9 +232,32 @@ public:
 
 private:
     // ---------------------------------------------------------------- styling
-    void buildStyle() {
-        setStyleSheet(QStringLiteral(R"(
-            QMainWindow { background: #F5F7FA; }
+    void applyAppearance(const QString& theme, bool compact, bool animations) {
+        const bool dark = theme == QStringLiteral("dark") || (theme == QStringLiteral("system") &&
+            QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark);
+        setPalette(qApp->style()->standardPalette());
+        if (dark) {
+            QPalette p = palette();
+            p.setColor(QPalette::Window, QColor("#202124"));
+            p.setColor(QPalette::Base, QColor("#202124"));
+            p.setColor(QPalette::WindowText, QColor("#F0F0F2"));
+            p.setColor(QPalette::Text, QColor("#F0F0F2"));
+            p.setColor(QPalette::Button, QColor("#303136"));
+            p.setColor(QPalette::ButtonText, QColor("#F0F0F2"));
+            setPalette(p);
+        }
+        qApp->setEffectEnabled(Qt::UI_AnimateMenu, animations);
+        QString sheet = QStringLiteral(R"(
+            QMainWindow { background: #F5F5F6; }
+            QWidget#conversation { background: #FFFFFF; border: 1px solid #E3E4E8; border-radius: 8px; }
+            QLabel#conversationTitle { font-size: 14pt; font-weight: 600; color: #18181B; }
+            QTextBrowser#transcript { border: none; background: #FFFFFF; }
+            QFrame#composer { border: 1px solid #DADCE2; border-radius: 8px; background: #FFFFFF; }
+            QPlainTextEdit#promptInput { border: none; background: #FFFFFF; }
+            QTabWidget::pane { border: 1px solid #E3E4E8; background: #F9F9FA; }
+            QTabBar::tab { background: #EDEDF0; padding: 7px 10px; margin-right: 2px; }
+            QTabBar::tab:selected { background: #FFFFFF; color: #18181B; }
+            QPushButton:checked { background: #E7EEFF; border-color: #BDD0FA; }
             QWidget { color: #1F2937; font-size: 10pt; }
             QGroupBox {
                 background: #FFFFFF;
@@ -265,7 +309,22 @@ private:
             QScrollBar:vertical { width: 9px; background: transparent; }
             QScrollBar::handle:vertical { background: #CBD5E1; border-radius: 4px; min-height: 28px; }
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-        )"));
+        )");
+        if (dark) {
+            const std::pair<const char*, const char*> colors[] = {
+                {"#FFFFFF", "#26272B"}, {"#F5F5F6", "#202124"}, {"#F9F9FA", "#242529"},
+                {"#EDEDF0", "#303136"}, {"#18181B", "#F0F0F2"}, {"#1F2937", "#E9E9EB"},
+                {"#0F172A", "#F0F0F2"}, {"#334155", "#D4D4D8"}, {"#475569", "#B8BAC1"},
+                {"#64748B", "#A6A8B1"}, {"#E3E4E8", "#3D3F45"}, {"#DADCE2", "#484A51"},
+                {"#D7DEE8", "#484A51"}, {"#DDE4EE", "#484A51"}, {"#E2E8F0", "#3D3F45"},
+                {"#F1F5F9", "#363840"}, {"#F4F6F9", "#303136"}, {"#E6EBF2", "#393B42"},
+                {"#E7EEFF", "#343D55"}, {"#BDD0FA", "#58698A"}, {"#BFDBFE", "#444E68"}
+            };
+            for (const auto& color : colors) sheet.replace(QLatin1String(color.first), QLatin1String(color.second));
+            sheet += QStringLiteral("QPushButton#primaryButton { color: white; }");
+        }
+        if (compact) sheet += QStringLiteral("QPushButton { padding: 3px 9px; } QTabBar::tab { padding: 4px 8px; }");
+        setStyleSheet(sheet);
     }
 
     // ------------------------------------------------------------------- UI
@@ -279,15 +338,13 @@ private:
         auto* header = new QHBoxLayout();
         auto* title = new QLabel(QStringLiteral("Paperclip Qt Studio"), central);
         title->setObjectName(QStringLiteral("appTitle"));
-        auto* subtitle = new QLabel(QStringLiteral("桌面 Agent 工作台 · 本地应用导航 / 对话 / 活动"), central);
-        subtitle->setObjectName(QStringLiteral("dimText"));
-        auto* badge = new QLabel(QStringLiteral("Qt6 Widgets · CLI 驱动 · 默认 dry-run"), central);
-        badge->setObjectName(QStringLiteral("dimText"));
+        auto* workspace = new QLabel(QDir::current().dirName(), central);
+        workspace->setObjectName(QStringLiteral("dimText"));
+        workspace->setToolTip(QDir::currentPath());
         header->addWidget(title);
         header->addSpacing(12);
-        header->addWidget(subtitle);
+        header->addWidget(workspace);
         header->addStretch(1);
-        header->addWidget(badge);
         root->addLayout(header);
 
         // three columns
@@ -302,6 +359,7 @@ private:
         splitter->addWidget(sidebar);
         splitter->addWidget(buildChatPanel());
         auto* inspector = new QTabWidget(splitter);
+        inspector->setObjectName(QStringLiteral("inspector"));
         inspector->setMinimumWidth(300);
         inspector->addTab(buildActivityPanel(), QStringLiteral("活动"));
         auto* files = new pc::qtstudio::WorkspacePanel(inspector);
@@ -346,22 +404,51 @@ private:
         inspector->addTab(m_team, QStringLiteral("团队"));
         auto* plugins = new pc::qtstudio::PluginPanel(inspector);
         plugins->setPluginsRoot(QDir::current().filePath(QStringLiteral("plugins")));
-        inspector->addTab(plugins, QStringLiteral("插件"));
+        plugins->setConfigPath(QDir::current().filePath(QStringLiteral("Public/config.json")));
+        plugins->setToggleCallback([this](const QString&, bool) {
+            statusBar()->showMessage(QStringLiteral("插件设置已保存，下次运行任务时生效"), 5000);
+        });
+        const int pluginsIndex = inspector->addTab(plugins, QStringLiteral("插件"));
+        auto* toolsButton = new QPushButton(QStringLiteral("工具面板"), central);
+        toolsButton->setObjectName(QStringLiteral("toggleInspector"));
+        toolsButton->setCheckable(true);
+        header->addWidget(toolsButton);
+        connect(toolsButton, &QPushButton::toggled, inspector, &QWidget::setVisible);
+        auto* pluginsButton = new QPushButton(QStringLiteral("插件"), central);
+        header->addWidget(pluginsButton);
+        connect(pluginsButton, &QPushButton::clicked, this, [=] {
+            toolsButton->setChecked(true);
+            inspector->setCurrentIndex(pluginsIndex);
+        });
         auto* settingsButton = new QPushButton(QStringLiteral("设置"), central);
         header->addWidget(settingsButton);
-        connect(settingsButton, &QPushButton::clicked, this, [this] {
+        connect(settingsButton, &QPushButton::clicked, this, [this, toolsButton, inspector] {
             QDialog dialog(this);
             dialog.setWindowTitle(QStringLiteral("设置"));
             dialog.resize(850, 680);
             auto* layout = new QVBoxLayout(&dialog);
-            layout->addWidget(new pc::SettingsPanel(&dialog));
+            auto* settings = new pc::SettingsPanel(&dialog);
+            layout->addWidget(settings);
+            settings->setAppearanceCallback([this](const QString& theme, const QString&, bool compact, bool animations) {
+                applyAppearance(theme, compact, animations);
+            });
+            settings->setLiveVisionEnabled(m_vision->live());
+            settings->setLiveVisionCallback([=](bool enabled) {
+                if (enabled == m_vision->live()) return;
+                if (enabled) {
+                    toolsButton->setChecked(true);
+                    inspector->setCurrentWidget(m_vision);
+                    m_vision->startLive();
+                } else m_vision->stopLive();
+            });
             dialog.exec();
         });
         splitter->addWidget(inspector);
         splitter->setStretchFactor(0, 0);
         splitter->setStretchFactor(1, 1);
         splitter->setStretchFactor(2, 0);
-        splitter->setSizes({320, 620, 340});
+        splitter->setSizes({248, 710, 320});
+        inspector->hide();
         root->addWidget(splitter, 1);
 
         setCentralWidget(central);
@@ -479,23 +566,54 @@ private:
     }
 
     QWidget* buildChatPanel() {
-        auto* box = new QGroupBox(QStringLiteral("对话 / 任务"), this);
+        auto* box = new QWidget(this);
+        box->setObjectName(QStringLiteral("conversation"));
         auto* body = new QVBoxLayout(box);
-        body->setContentsMargins(12, 18, 12, 12);
-        body->setSpacing(8);
+        body->setContentsMargins(28, 20, 28, 20);
+        body->setSpacing(10);
+
+        auto* toolbar = new QHBoxLayout();
+        auto* heading = new QLabel(QStringLiteral("任务会话"), box);
+        heading->setObjectName(QStringLiteral("conversationTitle"));
+        toolbar->addWidget(heading);
+        toolbar->addStretch(1);
+        auto* fresh = new QPushButton(QStringLiteral("＋ 新建会话"), box);
+        toolbar->addWidget(fresh);
+        body->addLayout(toolbar);
+        connect(fresh, &QPushButton::clicked, this, [this] {
+            if (m_taskProc) {
+                statusBar()->showMessage(QStringLiteral("请先结束当前任务"), 3000);
+                return;
+            }
+            m_sessionId.clear();
+            m_sessions->setCurrentSessionId(QString());
+            m_chat->clear();
+            m_input->clear();
+            m_inputTokens = m_outputTokens = m_cachedTokens = 0;
+            updateUsage();
+            m_input->setFocus();
+        });
 
         m_chat = new QTextBrowser(box);
         m_chat->setReadOnly(true);
         m_chat->setOpenExternalLinks(false);
-        m_chat->setMinimumHeight(340);
+        m_chat->setMinimumHeight(220);
+        m_chat->setObjectName(QStringLiteral("transcript"));
+        m_chat->document()->setDocumentMargin(14);
         body->addWidget(m_chat, 1);
 
-        m_input = new QPlainTextEdit(box);
+        auto* composer = new QFrame(box);
+        composer->setObjectName(QStringLiteral("composer"));
+        auto* compose = new QVBoxLayout(composer);
+        compose->setContentsMargins(12, 8, 12, 8);
+        compose->setSpacing(6);
+        m_input = new QPlainTextEdit(composer);
+        m_input->setObjectName(QStringLiteral("promptInput"));
         m_input->setPlaceholderText(
             QStringLiteral("输入任务目标，例如：打开设置面板并截图确认。"
                            "默认 dry-run；取消勾选后才会真实执行。"));
         m_input->setFixedHeight(78);
-        body->addWidget(m_input);
+        compose->addWidget(m_input);
 
         auto* bottom = new QHBoxLayout();
         bottom->setSpacing(8);
@@ -511,12 +629,37 @@ private:
         m_sendButton->setToolTip(QStringLiteral("Ctrl+Enter"));
         m_stopButton = new QPushButton(QStringLiteral("停止"), box);
         m_stopButton->setEnabled(false);
+        auto* presets = new QPushButton(QStringLiteral("任务预设"), composer);
+        presets->setObjectName(QStringLiteral("taskPresets"));
+        auto* presetMenu = new QMenu(presets);
+        const auto addPreset = [this, presetMenu](const QString& title, const QString& text) {
+            connect(presetMenu->addAction(title), &QAction::triggered, this, [this, text] {
+                int start = 0;
+                if (m_input->toPlainText().trimmed().isEmpty()) m_input->setPlainText(text);
+                else {
+                    m_input->moveCursor(QTextCursor::End);
+                    m_input->insertPlainText(QStringLiteral("\n\n"));
+                    start = m_input->textCursor().position();
+                    m_input->insertPlainText(text);
+                }
+                m_input->setFocus();
+                const auto placeholder = m_input->document()->find(QStringLiteral("[填写目标]"), start);
+                if (!placeholder.isNull()) m_input->setTextCursor(placeholder);
+            });
+        };
+        addPreset(QStringLiteral("资料调研"), QStringLiteral("调研主题：[填写目标]\n汇总关键结论，附来源链接，区分事实和推测。"));
+        addPreset(QStringLiteral("文件整理"), QStringLiteral("目录：[填写目标]\n先检查现状并给出整理方案。未确认前不要移动、覆盖或删除文件。"));
+        addPreset(QStringLiteral("软件操作"), QStringLiteral("目标：[填写目标]\n先观察指定窗口，明确目标后操作，并再次观察确认结果。"));
+        addPreset(QStringLiteral("编码与测试"), QStringLiteral("需求：[填写目标]\n先检查现有代码和测试，做最小必要修改，运行相关测试并报告结果。"));
+        presets->setMenu(presetMenu);
+        bottom->addWidget(presets);
         bottom->addWidget(m_taskDryRun);
         bottom->addSpacing(8);
         bottom->addWidget(m_stateLabel, 1);
         bottom->addWidget(m_sendButton);
         bottom->addWidget(m_stopButton);
-        body->addLayout(bottom);
+        compose->addLayout(bottom);
+        body->addWidget(composer);
 
         connect(m_sendButton, &QPushButton::clicked, this, [this] { onSend(); });
         connect(m_stopButton, &QPushButton::clicked, this, [this] { onStop(); });
@@ -1092,6 +1235,10 @@ int main(int argc, char** argv) {
     app.processEvents();
 
     if (parser.isSet(smokeOption)) {
+        if (!window.verifyWorkbench()) {
+            std::fprintf(stderr, "SMOKE_WORKBENCH_FAILED\n");
+            return 2;
+        }
         window.seedSmokeContent();
         app.processEvents();
         const QSize size = window.size();

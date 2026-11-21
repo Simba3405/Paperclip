@@ -538,7 +538,16 @@ int runSelfTest() {
         ToolRegistry reg;
         ToolRegistry::registerBuiltins(reg);
         pm.registerTools(reg, nullptr);
-        check(reg.find("download_url") != nullptr, "插件工具注册: download_url");
+        check((reg.find("download_url") != nullptr) == pm.isEnabled("download"),
+              "插件工具注册遵循 download 开关");
+        Config disabledConfig = config;
+        disabledConfig.setOption("plugin.download.enabled", "0");
+        PluginManager disabled(disabledConfig);
+        disabled.scan(pm.pluginsDir());
+        ToolRegistry disabledRegistry;
+        disabled.registerTools(disabledRegistry, nullptr);
+        check(!disabled.isEnabled("download") && disabledRegistry.find("download_url") == nullptr,
+              "停用 download 后新运行不注册其工具");
         check(reg.find("plugin_skill") != nullptr, "通用工具: plugin_skill");
         check(reg.find("plugin_integration") != nullptr, "通用工具: plugin_integration");
         // Preset IDs are authored by the plugin content (vision-sense owns the

@@ -357,6 +357,10 @@ int PluginManager::scan(const std::string& pluginsDir) {
         // Preserve runtime enable/disable across reloads.
         auto prev = previous.find(info.id);
         info.enabled = prev == previous.end() ? true : prev->second.enabled;
+        if (prev == previous.end() && info.id == "download" && !info.hasMcp &&
+            info.integrations.empty() && impl_->config) {
+            info.enabled = impl_->config->optBool("plugin.download.enabled", true);
+        }
         impl_->plugins[info.id] = info;
         PC_LOGI("plugin", "插件 %s v%s: %d 工具, %d 预设, %d 技能, %d 集成", info.id.c_str(),
                 info.version.c_str(), (int)info.tools.size(), (int)info.agents.size(),

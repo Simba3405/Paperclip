@@ -1,23 +1,23 @@
-; Paperclip v0.4.0 安装包（Inno Setup 6，Qt 6 Studio 默认）
+; Paperclip v0.4.1 安装包（Inno Setup 6，Qt 6 Studio 默认）
 ; 用法: & "D:\Code\Inno Setup 6\ISCC.exe" scripts\paperclip.iss
-; 先运行: .\scripts\package.ps1 -SkipProbes   (产出 dist\Paperclip-v0.4.0)
+; 先运行: .\scripts\package.ps1 -SkipProbes   (产出 dist\Paperclip-v0.4.1)
 ; 默认压缩 lzma2/fast（快优先）；若要最小体积改 lzma2/ultra64（慢）。
 ; 发布内容以 scripts\package.ps1 为准：默认 Qt Studio；旧版 ImGui Studio 仅在
 ; package.ps1 -WithLegacyStudio 时才存在（本脚本用 Check 自动决定是否创建快捷方式）。
 
 #define MyAppName "Paperclip"
-#define MyAppVersion "0.4.0"
+#define MyAppVersion "0.4.1"
 #define MyAppPublisher "Paperclip"
 #ifndef ReleaseSuffix
   #define ReleaseSuffix ""
 #endif
 #ifndef DistDir
-  #define DistDir "D:\paperclip_project\paperclip\dist\Paperclip-v0.4.0" + ReleaseSuffix
+  #define DistDir "D:\paperclip_project\paperclip\dist\Paperclip-v0.4.1" + ReleaseSuffix
 #endif
 #if ReleaseSuffix == "-rc1"
-  #define ReleaseAppId "Paperclip-v0.4.0-rc1"
+  #define ReleaseAppId "Paperclip-v0.4.1-rc1"
 #else
-  #define ReleaseAppId "Paperclip-v0.4.0"
+  #define ReleaseAppId "Paperclip-v0.4.1"
 #endif
 
 [Setup]

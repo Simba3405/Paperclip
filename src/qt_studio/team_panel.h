@@ -28,10 +28,13 @@
 // marshal themselves); the model itself is a plain container.
 #pragma once
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
+
+#include <functional>
 
 class QComboBox;
 class QLabel;
@@ -60,6 +63,11 @@ struct PluginEntry {
     bool allowShell = false;
     bool allowFileWrite = false;
     bool hasMcp = false;
+    // Persisted enable/disable is allowed only for benign installed plugins:
+    // no MCP/external program, no integration scripts and no offensive/security
+    // capabilities (see PluginToggleStore / catalog policy).
+    bool toggleAllowed = false;
+    QString toggleBlockedReason;
     QStringList safetyNotes;   // human-readable "metadata only" notes
 };
 
@@ -101,6 +109,34 @@ private:
     State m_state;
 };
 
+// Persists safe plugin enable flags through the *existing* v2 config.json
+// `options` map: key "plugin.<id>.enabled" with v1 option values "1"/"0".
+// The whole document is round-tripped with QJsonObject so unknown sections,
+// providers, tiers, MCP servers, secrets, comments-as-data etc. are preserved;
+// writes are atomic (QSaveFile) and a malformed file is never overwritten.
+// Only benign installed plugins (no MCP, no integrations, no offensive/security
+// capabilities) may be flipped by PluginPanel; the store itself is neutral.
+// A default-constructed store is unconfigured and performs no disk access.
+class PluginToggleStore {
+public:
+    explicit PluginToggleStore(QString configJsonPath = QString());
+
+    void setConfigPath(const QString& path);
+    QString configPath() const;
+    bool reload(QString* error = nullptr);
+    bool isEnabled(const QString& pluginId, bool fallback = true) const;
+    bool setEnabled(const QString& pluginId, bool enabled, QString* error = nullptr);
+    QString lastError() const;
+
+    // v1 option key used inside config.json "options".
+    static QString optionKey(const QString& pluginId);
+
+private:
+    QString m_path;
+    QHash<QString, bool> m_states;
+    QString m_lastError;
+};
+
 class PluginPanel final : public QWidget {
 public:
     explicit PluginPanel(QWidget* parent = nullptr);
@@ -108,18 +144,34 @@ public:
 
     void setPluginsRoot(const QString& root);
     QString pluginsRoot() const;
+    // Optional config.json used for persisted enable flags. Empty = unconfigured:
+    // toggles stay disabled (no disk access).
+    void setConfigPath(const QString& configJsonPath);
+    QString configPath() const;
     void reload();
     int visiblePluginCount() const;
+    int toggleAllowedCount() const;
     PluginCatalogSummary summary() const;
     QVector<PluginEntry> plugins() const;
+    PluginToggleStore& toggleStore();
+    const PluginToggleStore& toggleStore() const;
+    QString lastToggleError() const;
+    // Called after a toggle is persisted (host may apply to the runtime plugin
+    // manager without any external command execution in this widget). The host
+    // is responsible for reloading/applying the plugin manager itself.
+    void setToggleCallback(std::function<void(const QString& id, bool enabled)> callback);
 
 private:
     void buildUi();
     void rebuildCards();
+    bool applyToggle(const QString& id, bool enabled);
     SafePluginCatalog m_catalog;
+    PluginToggleStore m_toggles;
+    std::function<void(const QString&, bool)> m_toggleCallback;
     QLabel* m_headerLabel = nullptr;
     QLabel* m_summaryLabel = nullptr;
     QLabel* m_emptyLabel = nullptr;
+    QLabel* m_toggleErrorLabel = nullptr;
     QPushButton* m_refreshButton = nullptr;
     QWidget* m_cardHost = nullptr;
     QVector<QWidget*> m_cards;

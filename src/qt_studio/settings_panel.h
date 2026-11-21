@@ -7,7 +7,9 @@
 //   * TierRoutingPanel     - planner / chat / coding / vision / recon / fighter /
 //     synth route table plus "auto assign by configured key";
 //   * BasicSettingsPanel   - appearance, browser automation, permissions,
-//     web-search provider, local vision preset.
+//     web-search provider, local vision preset. Appearance and browser automation
+//     keep the legacy Studio "apply immediately and persist" behaviour; the live
+//     vision-preview switch is runtime-only and exposed through callbacks.
 //
 // Persistence goes through the existing agent-core backend:
 //   pc::Config + pc::ConfigStore (Public/config.json, atomic write, forward
@@ -29,6 +31,11 @@
 //   * then `auto* panel = new pc::SettingsPanel(this);` and place it in a window,
 //     tab or dialog. The panel owns its own Config/ConfigStore instance; call
 //     reload() to re-read Public/config.json and saveAll() to persist.
+//   * Basic settings host hooks (task-11): SettingsPanel::setAppearanceCallback()
+//     receives (theme, language, compact, animations) whenever the legacy options
+//     change (they are also persisted immediately, like the ImGui Studio), and
+//     SettingsPanel::setLiveVisionCallback() receives the runtime-only
+//     "UI 识别预览（实时画面）" toggle. Neither callback is required for persistence.
 //
 // No Q_OBJECT is used (the Qt Studio app is built without AUTOMOC): all signals
 // are connected with lambdas and status updates use std::function callbacks.
@@ -129,6 +136,15 @@ private:
 // ---------------------------------------------------------------------------
 class BasicSettingsPanel : public QWidget {
 public:
+    // Host integration hooks (the Qt Studio applies its actual palette/font/
+    // density and live preview from these). Values use Config option ids:
+    // theme = light|dark|system, language = zh|en, compact/animations booleans.
+    using AppearanceCallback = std::function<void(const QString& theme, const QString& language,
+                                                  bool compact, bool animations)>;
+    // "UI 识别预览（实时画面）" is a runtime Studio toggle, not a persisted
+    // Config value: callers keep the current state and may push it back in.
+    using LiveVisionCallback = std::function<void(bool enabled)>;
+
     explicit BasicSettingsPanel(SettingsContext& context, QWidget* parent = nullptr);
     ~BasicSettingsPanel() override;
 
@@ -136,6 +152,13 @@ public:
     bool apply();
     bool save();
     QString lastError() const;
+
+    // Setting a callback emits the current state immediately.
+    void setAppearanceCallback(AppearanceCallback callback);
+    void setLiveVisionCallback(LiveVisionCallback callback);
+    bool liveVisionEnabled() const;
+    // Update the checkbox without persisting anything or re-invoking the callback.
+    void setLiveVisionEnabled(bool enabled);
 
 private:
     class Impl;
@@ -166,6 +189,12 @@ public:
     ProviderSettingsPanel* providerPanel() const;
     TierRoutingPanel* tierPanel() const;
     BasicSettingsPanel* basicPanel() const;
+
+    // Convenience passthroughs for hosts that only keep the container.
+    void setAppearanceCallback(BasicSettingsPanel::AppearanceCallback callback);
+    void setLiveVisionCallback(BasicSettingsPanel::LiveVisionCallback callback);
+    bool liveVisionEnabled() const;
+    void setLiveVisionEnabled(bool enabled);
 
     // Optional external status sink (the built-in status bar is always updated).
     void setStatusCallback(SettingsContext::StatusCallback callback);

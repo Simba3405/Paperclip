@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(paperclip VERSION 0.4.0 LANGUAGES C CXX)
+project(paperclip VERSION 0.4.1 LANGUAGES C CXX)
 
 # Windows resources: app icon + version info (windres)
 enable_language(RC)

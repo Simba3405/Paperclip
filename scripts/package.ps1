@@ -1,16 +1,16 @@
-﻿# Paperclip portable distribution builder (v0.4.0: Qt 6 Widgets Studio).
+﻿# Paperclip portable distribution builder (v0.4.1: Qt 6 Widgets Studio).
 #
-# Produces dist\Paperclip-v0.4.0\ (or -full) that can be copied as a whole folder to any
+# Produces dist\Paperclip-v0.4.1\ (or -full) that can be copied as a whole folder to any
 # Windows 10/11 x64 machine. Our own exes statically link the MinGW runtime; the Qt
 # release additionally ships the Qt 6 runtime DLLs/plugins staged by the SDK's
 # windeployqt. Public/config.txt is ALWAYS sanitized: every real API key becomes
 # sk-REPLACE_ME, and the script aborts if a real-looking key would leak.
 #
 # Usage:
-#   .\scripts\package.ps1                 # build dist\Paperclip-v0.4.0 (Qt Studio default)
-#   .\scripts\package.ps1 -Zip            # + dist\Paperclip-v0.4.0-<yyyyMMdd-HHmm>.zip
+#   .\scripts\package.ps1                 # build dist\Paperclip-v0.4.1 (Qt Studio default)
+#   .\scripts\package.ps1 -Zip            # + dist\Paperclip-v0.4.1-<yyyyMMdd-HHmm>.zip
 #   .\scripts\package.ps1 -SkipProbes     # do not copy probe_*.exe
-#   .\scripts\package.ps1 -BundleModels   # build dist\Paperclip-v0.4.0-full: also bundles
+#   .\scripts\package.ps1 -BundleModels   # build dist\Paperclip-v0.4.1-full: also bundles
 #                                         #   local_ai\{bin,models} (Qwen2.5-VL-3B, ~3.2GB)
 #                                         #   so users never download anything; zip is off by
 #                                         #   default (pass -Zip explicitly if really needed).
@@ -28,7 +28,7 @@
 param(
     [string]$BuildDir = "build",
     [string]$DistRoot = "dist",
-    [string]$Name = "Paperclip-v0.4.0",
+    [string]$Name = "Paperclip-v0.4.1",
     [switch]$Zip,
     [switch]$SkipProbes,
     [switch]$BundleModels,
@@ -40,7 +40,7 @@ param(
 
 # Bundled package gets its own folder name (dist\Paperclip-v2-full) unless the
 # caller passed -Name explicitly.
-if ($BundleModels -and $Name -eq "Paperclip-v0.4.0") { $Name = "Paperclip-v0.4.0-full" }
+if ($BundleModels -and $Name -eq "Paperclip-v0.4.1") { $Name = "Paperclip-v0.4.1-full" }
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -66,7 +66,7 @@ if (-not (Test-Path -LiteralPath $binDir)) { Fail ("build output not found: " + 
 if (-not (Get-Command objdump -ErrorAction SilentlyContinue)) { Fail "objdump not found in PATH (need MinGW-w64 bin)" }
 
 # ---------------------------------------------------------------- binaries
-# v0.4.0 default: the Qt Studio is the shipped frontend. The legacy ImGui Studio
+# v0.4.1 default: the Qt Studio is the shipped frontend. The legacy ImGui Studio
 # (~132MB) is an explicit opt-in while feature parity is being reached.
 $qtExeName = "paperclip_qt_studio.exe"
 $legacyStudioExe = "paperclip_studio.exe"
@@ -367,7 +367,7 @@ if (Test-Path -LiteralPath $localModelScript) {
 }
 $distDocs = Join-Path $dist "docs"
 New-Item -ItemType Directory -Path $distDocs -Force | Out-Null
-$docFiles = @("LOCAL_MODEL.md", "VISION_GUIDE.md", "LOCAL_VLM_PROMPTS.md", "PLUGINS.md", "IME_TEST.md", "WEBUI_TEST.md", "RELEASE_0.4.0.md", "RELEASE_0.3.0.md", "PRACTICAL_ACCEPTANCE.md")
+$docFiles = @("LOCAL_MODEL.md", "VISION_GUIDE.md", "LOCAL_VLM_PROMPTS.md", "PLUGINS.md", "IME_TEST.md", "WEBUI_TEST.md", "RELEASE_0.4.1.md", "RELEASE_0.3.0.md", "PRACTICAL_ACCEPTANCE.md")
 $copiedDocs = @()
 foreach ($doc in $docFiles) {
     $docSrc = Join-Path $root ("docs\" + $doc)
@@ -792,7 +792,7 @@ $launcher = if ($SkipQt) { $legacyStudioExe } else { $qtExeName }
 $ready = [ordered]@{
     generatedAt  = (Get-Date).ToString("s")
     package      = $Name
-    version      = "0.4.0"
+    version      = "0.4.1"
     bundled      = [bool]$BundleModels
     launcher     = $launcher
     legacyStudio = [bool]$includeLegacyStudio

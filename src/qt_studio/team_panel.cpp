@@ -14,6 +14,8 @@
 #include "team_panel.h"
 
 #include <QApplication>
+#include <QCheckBox>
+
 #include <QClipboard>
 #include <QAbstractItemView>
 #include <QColor>
@@ -37,11 +39,13 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTimer>
 #include <QTextEdit>
 #include <QVBoxLayout>
 
@@ -284,6 +288,25 @@ void SafePluginCatalog::reload() {
             continue;
         }
 
+        entry.toggleAllowed = true;
+        if (entry.hasMcp) {
+            entry.toggleAllowed = false;
+            entry.toggleBlockedReason = QStringLiteral("MCP 外部程序");
+        } else if (entry.integrationCount > 0) {
+            entry.toggleAllowed = false;
+            entry.toggleBlockedReason = QStringLiteral("含外部集成脚本");
+        } else {
+            for (const QString& cap : entry.capabilities) {
+                const QString lower = cap.toLower();
+                if (lower == QStringLiteral("security") || lower == QStringLiteral("recon") ||
+                    lower == QStringLiteral("port-scan") || lower == QStringLiteral("web-probe") ||
+                    lower == QStringLiteral("exploit") || lower == QStringLiteral("penetration")) {
+                    entry.toggleAllowed = false;
+                    entry.toggleBlockedReason = QStringLiteral("安全/攻击性能力");
+                    break;
+                }
+            }
+        }
         if (entry.allowShell) {
             entry.safetyNotes.append(QStringLiteral("清单含 shell 权限：本视图不执行任何命令"));
         }
@@ -323,6 +346,124 @@ QVector<PluginEntry> SafePluginCatalog::plugins() const { return m_state.plugins
 PluginCatalogSummary SafePluginCatalog::summary() const { return m_state.summary; }
 
 // ===========================================================================
+// PluginToggleStore
+// ===========================================================================
+
+PluginToggleStore::PluginToggleStore(QString configJsonPath) : m_path(std::move(configJsonPath)) {}
+
+void PluginToggleStore::setConfigPath(const QString& path) {
+    m_path = path;
+    m_states.clear();
+    m_lastError.clear();
+}
+
+QString PluginToggleStore::configPath() const { return m_path; }
+
+QString PluginToggleStore::optionKey(const QString& pluginId) {
+    return QStringLiteral("plugin.%1.enabled").arg(pluginId);
+}
+
+QString PluginToggleStore::lastError() const { return m_lastError; }
+
+bool PluginToggleStore::reload(QString* error) {
+    m_states.clear();
+    m_lastError.clear();
+    if (m_path.trimmed().isEmpty()) {
+        m_lastError = QStringLiteral("未配置 config.json 路径");
+        if (error) *error = m_lastError;
+        return false;
+    }
+    QFile file(m_path);
+    if (!file.exists()) {
+        // No persisted overrides yet: defaults (legacy enabled=true) apply; a later
+        // setEnabled() may create the document when the parent directory exists.
+        return true;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        m_lastError = QStringLiteral("无法读取 config.json：%1").arg(file.errorString());
+        if (error) *error = m_lastError;
+        return false;
+    }
+    QJsonParseError parseError{};
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    file.close();
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        m_lastError = QStringLiteral("config.json 不是有效的 JSON 对象（不会覆盖）");
+        if (error) *error = m_lastError;
+        return false;
+    }
+    const QJsonObject options = document.object().value(QStringLiteral("options")).toObject();
+    const QString prefix = QStringLiteral("plugin.");
+    const QString suffix = QStringLiteral(".enabled");
+    for (auto it = options.constBegin(); it != options.constEnd(); ++it) {
+        if (!it.key().startsWith(prefix) || !it.key().endsWith(suffix)) continue;
+        const QString id = it.key().mid(prefix.size(), it.key().size() - prefix.size() - suffix.size());
+        if (id.isEmpty()) continue;
+        const QString value = it.value().toString().trimmed().toLower();
+        m_states.insert(id, value == QStringLiteral("1") || value == QStringLiteral("true") ||
+                                 value == QStringLiteral("yes") || value == QStringLiteral("on"));
+    }
+    return true;
+}
+
+bool PluginToggleStore::isEnabled(const QString& pluginId, bool fallback) const {
+    return m_states.value(pluginId, fallback);
+}
+
+bool PluginToggleStore::setEnabled(const QString& pluginId, bool enabled, QString* error) {
+    const auto fail = [&](const QString& message) {
+        m_lastError = message;
+        if (error) *error = message;
+        return false;
+    };
+    if (pluginId.trimmed().isEmpty()) return fail(QStringLiteral("插件 id 为空"));
+    if (m_path.trimmed().isEmpty()) return fail(QStringLiteral("未配置 config.json 路径"));
+
+    QJsonObject document;
+    const QFileInfo info(m_path);
+    if (!info.dir().exists()) {
+        return fail(QStringLiteral("config.json 所在目录不存在：%1").arg(info.absolutePath()));
+    }
+    if (info.exists()) {
+        QFile file(m_path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            return fail(QStringLiteral("无法读取 config.json：%1").arg(file.errorString()));
+        }
+        QJsonParseError parseError{};
+        const QJsonDocument parsed = QJsonDocument::fromJson(file.readAll(), &parseError);
+        file.close();
+        if (parseError.error != QJsonParseError::NoError || !parsed.isObject()) {
+            return fail(QStringLiteral("config.json 不是有效的 JSON 对象（未写入，避免覆盖）"));
+        }
+        document = parsed.object();
+    }
+
+    QJsonObject options = document.value(QStringLiteral("options")).toObject();
+    if (document.contains(QStringLiteral("options")) &&
+        !document.value(QStringLiteral("options")).isObject()) {
+        return fail(QStringLiteral("config.json 的 options 不是对象（未写入）"));
+    }
+    options.insert(optionKey(pluginId), enabled ? QStringLiteral("1") : QStringLiteral("0"));
+    document.insert(QStringLiteral("options"), options);
+
+    QSaveFile out(m_path);
+    if (!out.open(QIODevice::WriteOnly)) {
+        return fail(QStringLiteral("无法写入 config.json：%1").arg(out.errorString()));
+    }
+    const QByteArray payload = QJsonDocument(document).toJson(QJsonDocument::Indented);
+    if (out.write(payload) != payload.size() || !out.commit()) {
+        return fail(QStringLiteral("写入 config.json 失败：%1").arg(out.errorString()));
+    }
+    m_states.insert(pluginId, enabled);
+    m_lastError.clear();
+    return true;
+}
+
+// ===========================================================================
+// PluginPanel
+// ===========================================================================
+
+// ===========================================================================
 // PluginPanel
 // ===========================================================================
 
@@ -340,6 +481,7 @@ QString PluginPanel::pluginsRoot() const { return m_catalog.pluginsRoot(); }
 
 void PluginPanel::reload() {
     m_catalog.reload();
+    if (!m_toggles.configPath().trimmed().isEmpty()) m_toggles.reload();
     rebuildCards();
 }
 
@@ -348,6 +490,72 @@ int PluginPanel::visiblePluginCount() const { return m_catalog.plugins().size();
 PluginCatalogSummary PluginPanel::summary() const { return m_catalog.summary(); }
 
 QVector<PluginEntry> PluginPanel::plugins() const { return m_catalog.plugins(); }
+
+void PluginPanel::setConfigPath(const QString& configJsonPath) {
+    m_toggles.setConfigPath(configJsonPath);
+    if (!configJsonPath.trimmed().isEmpty()) m_toggles.reload();
+    rebuildCards();
+}
+
+QString PluginPanel::configPath() const { return m_toggles.configPath(); }
+
+int PluginPanel::toggleAllowedCount() const {
+    int count = 0;
+    for (const PluginEntry& entry : m_catalog.plugins()) {
+        if (entry.toggleAllowed) ++count;
+    }
+    return count;
+}
+
+PluginToggleStore& PluginPanel::toggleStore() { return m_toggles; }
+const PluginToggleStore& PluginPanel::toggleStore() const { return m_toggles; }
+
+QString PluginPanel::lastToggleError() const { return m_toggles.lastError(); }
+
+void PluginPanel::setToggleCallback(std::function<void(const QString&, bool)> callback) {
+    m_toggleCallback = std::move(callback);
+}
+
+bool PluginPanel::applyToggle(const QString& id, bool enabled) {
+    const QVector<PluginEntry> plugins = m_catalog.plugins();
+    const PluginEntry* target = nullptr;
+    for (const PluginEntry& entry : plugins) {
+        if (entry.id == id) {
+            target = &entry;
+            break;
+        }
+    }
+    if (!target) {
+        m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#B45309; font-size:11px;"));
+        m_toggleErrorLabel->setText(QStringLiteral("未找到插件：%1").arg(id));
+        m_toggleErrorLabel->setVisible(true);
+        return false;
+    }
+    if (!target->toggleAllowed) {
+        m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#B45309; font-size:11px;"));
+        m_toggleErrorLabel->setText(QStringLiteral("禁止通过 Qt 设置启用 %1：%2")
+                                        .arg(target->name, target->toggleBlockedReason));
+        m_toggleErrorLabel->setVisible(true);
+        return false;
+    }
+    QString error;
+    if (!m_toggles.setEnabled(id, enabled, &error)) {
+        m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#B45309; font-size:11px;"));
+        m_toggleErrorLabel->setText(QStringLiteral("保存失败：%1").arg(error));
+        m_toggleErrorLabel->setVisible(true);
+        return false;
+    }
+    m_toggleErrorLabel->setText(QStringLiteral(
+        "已保存 %1 = %2 到 config.json options（不执行插件/集成命令；宿主重新扫描后生效）。")
+        .arg(target->name, enabled ? QStringLiteral("启用") : QStringLiteral("停用")));
+    m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#15803D; font-size:11px;"));
+    m_toggleErrorLabel->setVisible(true);
+    if (m_toggleCallback) m_toggleCallback(id, enabled);
+    // Keep the card chip/checkbox in sync with the persisted state without
+    // deleting the sender widget inside its own signal stack.
+    QTimer::singleShot(0, this, [this]() { rebuildCards(); });
+    return true;
+}
 
 void PluginPanel::buildUi() {
     auto* layout = new QVBoxLayout(this);
@@ -371,8 +579,10 @@ void PluginPanel::buildUi() {
     layout->addLayout(headerRow);
 
     auto* hint = new QLabel(QStringLiteral(
-        "只读取 plugins/*/plugin.json 的元数据：不加载插件、不启用/安装、不启动预设、不执行工具，"
-        "也不读写 config.json。测试 fixtures、MCP 外部程序与安全/侦察类插件会被隐藏。"));
+        "只读取 plugins/*/plugin.json 的元数据：不加载插件、不执行工具或集成命令。"
+        "启用开关只对安全插件开放（无 MCP、无外部集成、无攻击性能力），状态保存到现有 "
+        "config.json 的 options（plugin.<id>.enabled），由宿主重新扫描后生效；"
+        "测试 fixtures、MCP 外部程序与安全/侦察类插件会被隐藏。"));
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color:#6B7280; font-size:11px;"));
     layout->addWidget(hint);
@@ -394,6 +604,12 @@ void PluginPanel::buildUi() {
     cardsLayout->insertWidget(0, m_emptyLabel);
     scroll->setWidget(m_cardHost);
     layout->addWidget(scroll, 1);
+
+    m_toggleErrorLabel = new QLabel();
+    m_toggleErrorLabel->setWordWrap(true);
+    m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#B45309; font-size:11px;"));
+    m_toggleErrorLabel->setVisible(false);
+    layout->addWidget(m_toggleErrorLabel);
 }
 
 void PluginPanel::rebuildCards() {
@@ -461,6 +677,39 @@ void PluginPanel::rebuildCards() {
             noteLabel->setStyleSheet(QStringLiteral("color:#B45309; font-size:11px;"));
             cardLayout->addWidget(noteLabel);
         }
+
+        auto* toggleRow = new QHBoxLayout();
+        auto* toggle = new QCheckBox(QStringLiteral("启用（保存到 config.json）"));
+        toggle->setStyleSheet(QStringLiteral("QCheckBox { color:#374151; font-size:12px; }"));
+        toggle->setChecked(m_toggles.isEnabled(entry.id, true));
+        const bool configReady = !m_toggles.configPath().trimmed().isEmpty();
+        toggle->setEnabled(entry.toggleAllowed && configReady);
+        if (!entry.toggleAllowed) {
+            toggle->setToolTip(QStringLiteral("禁止通过 Qt 设置启用：%1").arg(entry.toggleBlockedReason));
+        } else if (!configReady) {
+            toggle->setToolTip(QStringLiteral("未配置 config.json 路径：仅展示，无法持久化"));
+        } else {
+            toggle->setToolTip(QStringLiteral("写入 options/plugin.<id>.enabled，不执行插件或集成命令"));
+        }
+        connect(toggle, &QCheckBox::toggled, this,
+                [this, id = entry.id](bool enabled) { applyToggle(id, enabled); });
+        toggleRow->addWidget(toggle);
+        if (!entry.toggleAllowed) {
+            toggleRow->addWidget(makeChip(QStringLiteral("禁止启用"), QStringLiteral("#B45309"),
+                                          QStringLiteral("#FEF3C7")));
+            auto* blocked = new QLabel(entry.toggleBlockedReason);
+            blocked->setStyleSheet(QStringLiteral("color:#9CA3AF; font-size:10px;"));
+            toggleRow->addWidget(blocked);
+        } else if (!configReady) {
+            toggleRow->addWidget(makeChip(QStringLiteral("未配置 config.json"), QStringLiteral("#6B7280"),
+                                          QStringLiteral("#F3F4F6")));
+        } else {
+            toggleRow->addWidget(makeChip(m_toggles.isEnabled(entry.id, true) ? QStringLiteral("已启用")
+                                                                              : QStringLiteral("已停用"),
+                                          QStringLiteral("#475569"), QStringLiteral("#F1F5F9")));
+        }
+        toggleRow->addStretch(1);
+        cardLayout->addLayout(toggleRow);
 
         layout->insertWidget(shown, card);
         m_cards.append(card);
