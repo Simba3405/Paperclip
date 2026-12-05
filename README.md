@@ -4,8 +4,10 @@
   <img src="assets/branding/logo_256.png" width="88" alt="Paperclip">
 </p>
 
+**简体中文** | [English](README.en.md)
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue.svg)](#22-运行环境)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue.svg)](#依赖清单与检查)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-informational.svg)](#21-编译)
 
 > 当前版本 **v0.5.0**。本文档面向使用者与后续开发者；技术细节见 [架构文档](docs/ARCHITECTURE.md) 与 [视觉引擎设计](docs/VISION_ENGINE.md)。
@@ -595,10 +597,8 @@ paperclip/
 ├─ third_party/                # imgui 1.90.1 / curl / sqlite3 / nlohmann json / stb
 ├─ Public/                     # config.txt / config.json（运行时配置）
 ├─ UserData/                   # 日志 / 截图 / 数据库 / 录制的宏
-├─ spikes/                     # 技术可行性探针报告（UIA / OCR / DXGI+ImGui）
 ├─ docs/                       # ARCHITECTURE / VISION_ENGINE / STATUS
-├─ scripts/                    # build.ps1 / abuild.ps1 / ...
-└─ legacy/v1/                  # v1 单文件实现（保留参考）
+└─ scripts/                    # build.ps1 / abuild.ps1 / ...
 ```
 
 分层依赖（单向）：
@@ -684,16 +684,52 @@ Paperclip 拥有完整的本机操作能力（鼠标/键盘/命令）。请：
 
 ## 8. 文档索引
 
+仓库 [docs/](docs/) 下的全部文档都会随发行包（便携目录、zip、安装包）一起附带，装好后可直接离线阅读；
+开始菜单里也有「文档目录 docs（离线阅读）」入口。
+
+**设计与架构**
+
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) —— 分层架构、模块职责、构建约定、协作规则
 - [docs/VISION_ENGINE.md](docs/VISION_ENGINE.md) —— 视觉引擎设计：采集/元素源/grounding 打分/验证/记忆
-- [docs/STATUS.md](docs/STATUS.md) —— 各模块实测数据与已知问题
-- [spikes/uia/README.md](spikes/uia/README.md) —— UIA 能力实测报告（483 元素/231ms、事件/Pattern 结论）
-- [spikes/ocr/](spikes/ocr/) —— WinRT OCR ABI 探针（原生 OCR 的来源）
-- [spikes/runtime/probe.cpp](spikes/runtime/probe.cpp) —— DXGI 采集 + ImGui DX11 参考实现
+- [docs/VISION_GUIDE.md](docs/VISION_GUIDE.md) —— 视觉引擎使用指南与各层性能实测
+- [docs/LOCAL_VLM_PROMPTS.md](docs/LOCAL_VLM_PROMPTS.md) —— 本地 VLM 提示词设计与调优
+- [docs/BROWSER.md](docs/BROWSER.md) —— 浏览器自动化与 CDP 接入
+- [docs/WORKFLOWS.md](docs/WORKFLOWS.md) —— 长任务与工作流编排
+- [docs/VIRTUAL_DESKTOP.md](docs/VIRTUAL_DESKTOP.md) —— 虚拟桌面隔离
+- [docs/HISTORY_RECOVERY.md](docs/HISTORY_RECOVERY.md) / [docs/HISTORY_SCALE.md](docs/HISTORY_SCALE.md) —— 会话历史的恢复与规模
+
+**使用与模型**
+
+- [docs/LOCAL_MODEL.md](docs/LOCAL_MODEL.md) —— 本地模型：档位、镜像、内存、调优、常见错误
+- [docs/PLUGINS.md](docs/PLUGINS.md) —— 插件与 MCP 接入
+- [docs/CODING_WORKFLOW.md](docs/CODING_WORKFLOW.md) —— 编码工作流：权限档、工作区、结构性拒绝与权限提问的边界
+- [docs/DESKTOP_OPERATION_SKILL.md](docs/DESKTOP_OPERATION_SKILL.md) —— 桌面操作 Skill 的能力边界与写法
+
+**测试与验收**
+
+- [docs/IME_TEST.md](docs/IME_TEST.md) —— 中文输入法（IME）测试手册
+- [docs/WEBUI_TEST.md](docs/WEBUI_TEST.md) —— Web UI 测试手册
+- [docs/PRACTICAL_ACCEPTANCE.md](docs/PRACTICAL_ACCEPTANCE.md) —— 实战验收清单
+
+**状态与发布说明**
+
+- [docs/STATUS.md](docs/STATUS.md) —— 完整的开发状态记录（很长，按日期分节）
+- [docs/RELEASE_0.5.0.md](docs/RELEASE_0.5.0.md) —— 当前版本变更、交付物与安装包行为
+- 历史版本：[0.4.8](docs/RELEASE_0.4.8.md) · [0.4.7](docs/RELEASE_0.4.7.md) · [0.4.6](docs/RELEASE_0.4.6.md) ·
+  [0.4.5](docs/RELEASE_0.4.5.md) · [0.4.4](docs/RELEASE_0.4.4.md) · [0.4.3](docs/RELEASE_0.4.3.md) ·
+  [0.4.0 RC1](docs/RELEASE_0.4.0_RC1.md) · [0.3.0](docs/RELEASE_0.3.0.md) · [0.2.3](docs/RELEASE-0.2.3.md)
+
+**探针与实测报告（不在发行包内，仅仓库）**
+
+- [tests/probes/probe_uia_bench.cpp](tests/probes/probe_uia_bench.cpp) —— UIA 能力实测
+  （483 元素 / 231ms；事件与 Pattern 结论见 [docs/STATUS.md](docs/STATUS.md)）
+- [tests/probes/diag_ocr.cpp](tests/probes/diag_ocr.cpp) —— WinRT OCR ABI 探针（原生 OCR 的来源）
+- [src/vision/capture_dxgi.cpp](src/vision/capture_dxgi.cpp) —— DXGI 桌面复制采集实现
+- [tests/probes/probe_studio.cpp](tests/probes/probe_studio.cpp) —— ImGui + DX11 工作台参考实现
 
 ---
 
-## 8. 开源与致谢
+## 9. 开源与致谢
 
 - **协议**：[MIT](LICENSE) —— 可自由使用、修改、分发与商用，保留版权声明即可。
 - **第三方组件**：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出随仓库分发的

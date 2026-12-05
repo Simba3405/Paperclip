@@ -1,4 +1,4 @@
-﻿Paperclip v0.4.0（Qt 6 可视化工作台 + 云端视觉 API + 插件/MCP）
+﻿Paperclip v0.5.0（Qt 6 可视化工作台 + 云端视觉 API + 插件/MCP）
 ============================================================
 
 Paperclip 便携版 v2 — 运行说明
@@ -6,9 +6,10 @@ Paperclip 便携版 v2 — 运行说明
 
 默认使用云端视觉 API（设置 → API 添加 DeepSeek/其它 OpenAI 兼容 key，即可看图/识屏）。
 本地视觉模型是可选下载：双击 download_models.bat，或在设置 → 本地模型里下载/切换档位。
-v0.4.0 起桌面工作台默认是 Qt 6 版（paperclip_qt_studio.exe）；旧版 ImGui 工作台仅在
+v0.5.0 起桌面工作台默认是 Qt 6 版（paperclip_qt_studio.exe）；旧版 ImGui 工作台仅在
 使用 -WithLegacyStudio 打包时才附带（run_studio_legacy.bat），普通发布包不含。
 
+  安装包向导可选择简体中文或 English（安装时的语言下拉框），随包文档中英文都有。
 【最重要】请把整个文件夹一起拷贝，不要只拷 exe！
   必需内容：paperclip*.exe + Public\config.txt + UserData\ + 其它 DLL/子目录
   （Qt 版界面还需要 Qt6Core/Qt6Gui/Qt6Widgets.dll 和 platforms\qwindows.dll 等，
@@ -19,7 +20,33 @@ v0.4.0 起桌面工作台默认是 Qt 6 版（paperclip_qt_studio.exe）；旧�
   如果打不开或提示缺 DLL：双击 run_doctor.bat（或命令行运行 paperclip_doctor.exe），
   它会逐项检查依赖并给出修复建议。
 
-0) 开箱即用（Paperclip-v0.4.0-full 内置模型版）
+许可与文档（本包已全部附带，可离线阅读）
+  LICENSE                  MIT 协议全文（Paperclip 以 MIT 开源）
+  THIRD_PARTY_NOTICES.md   第三方组件许可：curl / Dear ImGui / nlohmann json / SQLite / stb，
+                           以及 Qt 6 的 LGPL-3.0 动态链接说明（Qt DLL 保持可替换）
+  CONTRIBUTING.md          参与开发的流程、编译环境与四条合并门槛
+  README.md                简体中文完整说明（功能、实测数据、工程结构、工具协议）
+  README.en.md             English README（与中文版同内容）
+  docs\                    全部技术文档，按主题划分：
+    RELEASE_0.5.0.md          本版本的变更与交付物说明
+    RELEASE_0.4.8.md 等       历史版本的发布说明（0.2.3 / 0.3.0 / 0.4.0_RC1 / 0.4.3 - 0.4.8）
+    LOCAL_MODEL.md            本地模型：档位、镜像、调优、常见错误
+    VISION_GUIDE.md           视觉引擎与各层性能
+    VISION_ENGINE.md          视觉引擎设计
+    LOCAL_VLM_PROMPTS.md      本地 VLM 提示词与调优
+    PLUGINS.md                插件与 MCP 接入
+    CODING_WORKFLOW.md        编码工作流：权限档、工作区、结构性拒绝
+    DESKTOP_OPERATION_SKILL.md  桌面操作 Skill
+    ARCHITECTURE.md           架构总览与分层
+    BROWSER.md                浏览器自动化
+    WORKFLOWS.md              长任务/工作流编排
+    HISTORY_RECOVERY.md / HISTORY_SCALE.md   会话历史与规模
+    VIRTUAL_DESKTOP.md        虚拟桌面
+    IME_TEST.md / WEBUI_TEST.md / PRACTICAL_ACCEPTANCE.md   测试与验收手册
+    STATUS.md                 完整的开发状态记录（很长，按日期分节）
+  以上文档与仓库 docs\ 目录内容一致，安装包内全部附带，可离线阅读。
+
+0) 开箱即用（Paperclip-v0.5.0-full 内置模型版）
    本包已内置完整本地视觉模型（Qwen2.5-VL-3B + mmproj，约 3.1GB）与 llama.cpp 运行时，
    **不需要下载任何模型/工具，拷贝过去就能用**：
    - 首次运行 run_cli.bat / run_studio.bat 会自动启动本地视觉服务（8081，约 4.6GB 内存，首次加载约 5-10s）；
@@ -102,7 +129,7 @@ v0.4.0 起桌面工作台默认是 Qt 6 版（paperclip_qt_studio.exe）；旧�
    styles\ imageformats\ tls\ generic\ networkinformation\   Qt 插件目录（windeployqt 生成）
    scripts\local_model.ps1  本地模型管理器（启动/停止/状态/基准/切路由）
    docs\LOCAL_MODEL.md      本地模型说明（模型档位/镜像/调优/常见错误）
-   local_ai\bin\       内置 llama.cpp 运行时（仅 Paperclip-v0.4.0-full 完整包；llama-server.exe + DLL）
+   local_ai\bin\       内置 llama.cpp 运行时（仅 Paperclip-v0.5.0-full 完整包；llama-server.exe + DLL）
    local_ai\models\    内置视觉模型（仅完整包；Qwen2.5-VL-3B-Instruct-Q4_K_M + mmproj f16，约 3.1GB）
 
 6) 推荐：本地强视觉 + 云端语言（hybrid 混合模式）
@@ -115,7 +142,7 @@ v0.4.0 起桌面工作台默认是 Qt 6 版（paperclip_qt_studio.exe）；旧�
      powershell -ExecutionPolicy Bypass -File scripts\local_model.ps1 -Action start -Mode hybrid
      powershell -ExecutionPolicy Bypass -File scripts\local_model.ps1 -Action config -Mode hybrid
 
-   注意：**Paperclip-v0.4.0-full 完整包已内置上述模型与运行时，不需要第 1 步下载**，直接
+   注意：**Paperclip-v0.5.0-full 完整包已内置上述模型与运行时，不需要第 1 步下载**，直接
      powershell -ExecutionPolicy Bypass -File scripts\local_model.ps1 -Action start -Mode hybrid
      powershell -ExecutionPolicy Bypass -File scripts\local_model.ps1 -Action config -Mode hybrid
    （run_cli.bat / run_studio.bat 也会在 8081 未启动时自动帮你 start，无需手动操作）。
@@ -148,6 +175,6 @@ v0.4.0 起桌面工作台默认是 Qt 6 版（paperclip_qt_studio.exe）；旧�
 
 本地视觉模型下载入口
 --------------------
-- 内置版（Paperclip-v0.4.0-full）已带 Qwen2.5-VL-3B，开箱即用。
+- 内置版（Paperclip-v0.5.0-full）已带 Qwen2.5-VL-3B，开箱即用。
 - 标准版/想换更强档位：双击 download_models.bat 查看档位并下载（tiny/balanced/vl3b/vl7b/minicpm）。
 - 或在 Studio「设置 → 视觉模型（本地）」里选档位、点下载/启动；顶栏也有「视觉模型」「视觉 API」入口。

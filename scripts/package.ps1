@@ -367,7 +367,8 @@ if (Test-Path -LiteralPath $localModelScript) {
 }
 $distDocs = Join-Path $dist "docs"
 New-Item -ItemType Directory -Path $distDocs -Force | Out-Null
-$docFiles = @("LOCAL_MODEL.md", "VISION_GUIDE.md", "LOCAL_VLM_PROMPTS.md", "PLUGINS.md", "IME_TEST.md", "WEBUI_TEST.md", "CODING_WORKFLOW.md", "DESKTOP_OPERATION_SKILL.md", "RELEASE_0.5.0.md", "RELEASE_0.4.1.md", "RELEASE_0.3.0.md", "PRACTICAL_ACCEPTANCE.md")
+$docFiles = @(Get-ChildItem -LiteralPath (Join-Path $root "docs") -Filter "*.md" -File |
+    Sort-Object Name | Select-Object -ExpandProperty Name)
 $copiedDocs = @()
 foreach ($doc in $docFiles) {
     $docSrc = Join-Path $root ("docs\" + $doc)
@@ -377,6 +378,24 @@ foreach ($doc in $docFiles) {
     }
 }
 Write-Step ("copied docs: " + ($copiedDocs -join ", "))
+
+# ---- repo-level release documents (bilingual README, licence, notices) ----
+# The README images point at assets\branding\ which is copied further below, so the
+# Markdown renders straight from the portable folder; the links into docs\ resolve
+# because every docs\*.md above ships with it.
+$rootDocFiles = @("README.md", "README.en.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "CONTRIBUTING.md")
+$copiedRootDocs = @()
+foreach ($doc in $rootDocFiles) {
+    $docSrc = Join-Path $root $doc
+    if (Test-Path -LiteralPath $docSrc) {
+        Copy-Item -LiteralPath $docSrc -Destination (Join-Path $dist $doc) -Force
+        $copiedRootDocs += $doc
+        $manifest.Add([pscustomobject]@{ name = $doc; size = (Get-Item -LiteralPath $docSrc).Length; kind = "doc" })
+    } else {
+        Write-Host ("[package] WARN: " + $doc + " missing, release folder is incomplete") -ForegroundColor Yellow
+    }
+}
+Write-Step ("copied release documents: " + ($copiedRootDocs -join ", "))
 
 # ---- plugins (optional): copy repo\plugins if present; always ship plugins\ with a
 #      README placeholder so users can drop .pcplugin directories in later.
@@ -413,13 +432,20 @@ if ($pluginFiles.Count -eq 0) {
 }
 
 # ------------------------------------------------------- readme + launchers
-$readmeTemplate = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot "templates") -Filter "README-*.txt" |
-    Select-Object -First 1)
-if ($readmeTemplate.Count -eq 0) { Fail "scripts\templates\README-*.txt not found" }
-$readmeOut = Join-Path $dist $readmeTemplate[0].Name
-Copy-Item -LiteralPath $readmeTemplate[0].FullName -Destination $readmeOut -Force
-$manifest.Add([pscustomobject]@{ name = $readmeTemplate[0].Name; size = (Get-Item -LiteralPath $readmeOut).Length; kind = "doc" })
-Write-Step ("wrote " + $readmeTemplate[0].Name)
+# Both runtime notes ship: the Chinese one is the primary, the English one is what
+# users who do not read Chinese open first. Names are explicit rather than globbed
+# so adding another language cannot silently replace this one.
+$readmeTemplates = @("README-运行说明.txt", "README-EN.txt")
+foreach ($readmeName in $readmeTemplates) {
+    $readmeSrc = Join-Path $PSScriptRoot ("templates\" + $readmeName)
+    if (-not (Test-Path -LiteralPath $readmeSrc)) {
+        Fail ("scripts\templates missing: " + $readmeName)
+    }
+    $readmeOut = Join-Path $dist $readmeName
+    Copy-Item -LiteralPath $readmeSrc -Destination $readmeOut -Force
+    $manifest.Add([pscustomobject]@{ name = $readmeName; size = (Get-Item -LiteralPath $readmeOut).Length; kind = "doc" })
+    Write-Step ("wrote " + $readmeName)
+}
 
 # ---- branding assets (logo for window/top bar; icon already embedded in exes) ----
 $brandSrc = Join-Path $root "assets\branding"

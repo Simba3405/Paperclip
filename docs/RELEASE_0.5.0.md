@@ -71,6 +71,34 @@ option permission_mode auto       # read-only | workspace | full | auto
   （开发机上的仓库目录、用户主目录名）全部改成相对写法或环境变量，
   测试里的一条真实 API Key 换成合成值。
 
+### 双语说明与发行包内容
+
+- `README.md`（简体中文）与 `README.en.md`（English）并行维护，两版顶部的语言切换行互相指向。
+  英文版按段落 1:1 对照翻译：标题层级、代码块、列表、表格行列、链接与所有数字都与中文版一致，
+  代码块只翻译注释，可复制的命令和程序真实输出保持原文。围栏里仍保留少量中文，那是真实的界面
+  文案、OCR 结果和 `paperclip.exe "用中文任务描述"` 这类示例命令——照抄才能跑通。
+- 发行包现在带**全部**说明文档：`docs\` 下 27 个 Markdown 全部随包分发（由 `scripts\package.ps1`
+  扫描 `docs\*.md` 得到，不再是手写白名单），根目录另有 `README.md`、`README.en.md`、
+  `LICENSE`、`THIRD_PARTY_NOTICES.md`、`CONTRIBUTING.md`。
+- 两份开箱即用的运行说明：`README-运行说明.txt`（简体中文，主用）与 `README-EN.txt`（English）。
+  两者章节编号、命令行、模型档位数字完全一致；打包时缺任一即失败，不再用通配符取第一个文件。
+- 安装包向导提供**简体中文 / English** 两种语言（`scripts\ChineseSimplified.isl` 取自 Inno Setup
+  上游官方翻译）；`LicenseFile` 指向 `LICENSE`，安装前显示 MIT 协议页；开始菜单新增
+  `README-运行说明（简体中文）`、`README - Runtime notes (English)`、`README（完整说明，简体中文）`、
+  `README (English)`、`LICENSE（MIT 协议）`、`THIRD_PARTY_NOTICES（第三方许可）`、
+  `文档目录 docs（离线阅读）` 七个入口（中英各一套文案，随向导语言切换）。
+- Logo 出现在向导的两个位置：大图（欢迎页/完成页）按 164x314、246x471、328x628 三档 DPI 提供，
+  小图（页眉）按 55x55、83x83、110x110 三档，均由 `assets\branding\logo_1024.png` 等比缩放生成，
+  文件名遵循 Inno Setup 6 的 `@1.5x` / `@2x` 约定，`WizardImageFile` / `WizardSmallImageFile`
+  可用逗号列出多档。
+- `README.md` 里还有两处死链失效，一并修好：Platform 徽章的锚点原来指向不存在的
+  `#22-运行环境`（现指向「依赖清单与检查」），「开源与致谢」与「文档索引」原来都编号为 `## 8`
+  （后者改为 `## 9`）。英文版同步。
+- 「工程结构」里列的 `spikes/` 与 `legacy/v1/` 从基线起就不在仓库里，指向它们的三条探针链接
+  全是死链；现在改为真实存在的 `tests/probes/probe_uia_bench.cpp`、`tests/probes/diag_ocr.cpp`、
+  `src/vision/capture_dxgi.cpp` 与 `tests/probes/probe_studio.cpp`。中英两版共 52 条链接逐条校验，
+  无缺失目标。
+
 ## 修复
 
 - `permissions.cpp`：`pathInsideWorkspace()` 原来按**进程 cwd** 解析相对路径 target，而工作区来自
@@ -94,9 +122,9 @@ option permission_mode auto       # read-only | workspace | full | auto
 - 「开发任务 / 命令行开发模式」**不禁用** UI 与命令行工具：`click`/`type`/`key`/`see`/`run` 仍在工具清单里，
   只是默认不主动用、按权限档询问。之前提示词写成「只使用授权项目目录的开发工具」，读起来像禁用，已改写。
 - 交付物：
-  - 便携目录 `dist\Paperclip-v0.5.0`（70 个文件，约 284 MB），整个文件夹拷走即可运行。
-  - 便携包 `dist\Paperclip-v0.5.0-portable.zip`（约 87 MB）。
-  - 安装包 `dist\Paperclip-v0.5.0-Setup.exe`（约 77 MB），Inno Setup 6 编译。
+  - 便携目录 `dist\Paperclip-v0.5.0`（92 个文件，298,103,037 字节 / 约 284 MB），整个文件夹拷走即可运行。
+  - 便携包 `dist\Paperclip-v0.5.0-portable.zip`（91,922,452 字节 / 约 88 MB）。
+  - 安装包 `dist\Paperclip-v0.5.0-Setup.exe`（80,952,789 字节 / 约 77 MB），Inno Setup 6 编译。
     `/VERYSILENT /DIR=<dir>` 安装后 `paperclip.exe --version` 输出 `Paperclip 0.5.0`、
     `paperclip_qt_studio.exe --smoke` exit 0；卸载后安装目录与开始菜单项均已移除，
     只保留程序运行时自己创建的 `UserData\`（会话历史与记忆库，卸载不清用户数据）。
