@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "json.hpp"
 #include "paperclip/agent/file_tools.h"
 #include "paperclip/agent/tools.h"
 #include "paperclip/core/util.h"
@@ -258,5 +259,67 @@ PC_TEST(file_tools, refuses_reparse_points) {
     }
 
     PC_CHECK(DeleteFileA(target.c_str()) != 0);
+    removeDirs({dir});
+}
+
+// Every file write/edit must report a line-level delta so the Studio can draw
+// "+added / -removed" on a tool card. lineDiffCounts trims a common head and tail
+// and counts the middle span, so a local edit is exact while a whole-file rewrite
+// degrades to an honest "replaced the middle".
+PC_TEST(file_tools, line_diff_counts) {
+    ToolRegistry reg;
+    ToolRegistry::registerBuiltins(reg);
+    const std::string dir = tempRoot("diff");
+    const std::string file = dir + "\\unit_test_diff.txt";
+    ToolContext ctx;
+
+    // 4 lines -> 5 lines: the middle becomes X,Y instead of C (2 added, 1 removed).
+    const std::string before = "A\nB\nC\nD";
+    const std::string after = "A\nB\nX\nY\nD";
+    PC_CHECK(writeTextFile(file, before));
+    ToolResult r = invoke(reg, "write", {{"path", file}, {"content", after}}, ctx);
+    PC_CHECK(r.ok);
+    const auto written = nlohmann::json::parse(r.dataJson, nullptr, false);
+    PC_CHECK(written.is_object());
+    PC_CHECK_EQ(written.value("linesBefore", -1), 4);
+    PC_CHECK_EQ(written.value("linesAfter", -1), 5);
+    PC_CHECK_EQ(written.value("addedLines", -1), 2);
+    PC_CHECK_EQ(written.value("removedLines", -1), 1);
+
+    // A single-line replacement keeps the counts at 1/1 (prefix 1, suffix 3).
+    r = invoke(reg, "edit", {{"path", file}, {"old", "B"}, {"new", "B2"}}, ctx);
+    PC_CHECK(r.ok);
+    const auto edited = nlohmann::json::parse(r.dataJson, nullptr, false);
+    PC_CHECK(edited.is_object());
+    PC_CHECK_EQ(edited.value("linesBefore", -1), 5);
+    PC_CHECK_EQ(edited.value("linesAfter", -1), 5);
+    PC_CHECK_EQ(edited.value("addedLines", -1), 1);
+    PC_CHECK_EQ(edited.value("removedLines", -1), 1);
+    PC_CHECK(contains(readTextFile(file), "B2"));
+
+    PC_CHECK(DeleteFileA(file.c_str()) != 0);
+    removeDirs({dir});
+}
+
+// read must report where it looked and how much there was, not just the excerpt.
+PC_TEST(file_tools, read_reports_path_and_lines) {
+    ToolRegistry reg;
+    ToolRegistry::registerBuiltins(reg);
+    const std::string dir = tempRoot("readmeta");
+    const std::string file = dir + "\\unit_test_read.txt";
+    PC_CHECK(writeTextFile(file, "one\ntwo\nthree\nfour\n"));
+    ToolContext ctx;
+
+    ToolResult r = invoke(reg, "read", {{"path", file}, {"offset", "2"}, {"limit", "2"}}, ctx);
+    PC_CHECK(r.ok);
+    const auto data = nlohmann::json::parse(r.dataJson, nullptr, false);
+    PC_CHECK(data.is_object());
+    PC_CHECK(data.contains("path") && data["path"].is_string());
+    PC_CHECK_STR_EQ(data.value("path", std::string()), file);
+    PC_CHECK_EQ(data.value("totalLines", -1), 4);
+    PC_CHECK_EQ(data.value("offset", -1), 2);
+    PC_CHECK_EQ(data.value("limit", -1), 2);
+
+    PC_CHECK(DeleteFileA(file.c_str()) != 0);
     removeDirs({dir});
 }

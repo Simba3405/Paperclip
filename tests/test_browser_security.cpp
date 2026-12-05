@@ -27,6 +27,24 @@ std::string tmpPath(const char* name) {
     return dir + "paperclip_sec_" + name;
 }
 
+constexpr DWORD kBrowserShutdownTimeoutMs = 10000;
+
+// Pin the launched browser's process object *before* close(): OpenProcess()
+// absence checks race with asynchronous TerminateProcess/taskkill and process
+// teardown (and a reused PID would resolve to the wrong process). The pinned
+// handle observes this exact process and can be waited on until signaled.
+HANDLE pinBrowserProcess(int pid, DWORD* openError) {
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h && openError) *openError = GetLastError();
+    return h;
+}
+
+// True only once the pinned process object is signaled (fully exited). A timeout
+// means a leaked/live browser: fail instead of masking it.
+bool waitForPinnedExit(HANDLE process, DWORD timeoutMs) {
+    return WaitForSingleObject(process, timeoutMs) == WAIT_OBJECT_0;
+}
+
 }  // namespace
 
 PC_TEST(browser_security, url_scheme_handling_and_file_access) {
@@ -128,11 +146,24 @@ PC_TEST(browser_security, timeout_and_close_cleanup) {
 
     const int pid = b.pid();
     PC_CHECK(pid > 0);
+    DWORD pinError = ERROR_SUCCESS;
+    HANDLE process = pinBrowserProcess(pid, &pinError);
+    // Only "no such process" is an acceptable pin failure; anything else fails
+    // loudly rather than skipping the leak check.
+    PC_CHECK(process != nullptr || pinError == ERROR_INVALID_PARAMETER);
+
     b.close();
     PC_CHECK(!b.running());
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
-    PC_CHECK(h == nullptr);  // browser process tree is gone
-    if (h) CloseHandle(h);
+    if (process) {
+        const bool exited = waitForPinnedExit(process, kBrowserShutdownTimeoutMs);
+        if (!exited)
+            printf("  [FAIL] browser pid %d still alive >%lums after close()\n", pid,
+                   (unsigned long)kBrowserShutdownTimeoutMs);
+        PC_CHECK(exited);  // browser process tree is gone
+        CloseHandle(process);
+    } else {
+        printf("  [INFO] browser pid %d had already exited before close()\n", pid);
+    }
 
     // Double close is safe; restart after close works (fresh isolated profile).
     b.close();

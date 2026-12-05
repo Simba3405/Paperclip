@@ -19,9 +19,8 @@
 //   * Never display or log an existing API key in plain text. Key fields start
 //     empty with a "leave blank to keep current" placeholder; a separate
 //     checkbox clears a stored key. Failed writes report the config path only.
-//   * Never call a provider endpoint from these panels (no "test connection").
-//     The legacy Studio test button is intentionally not migrated; use
-//     `paperclip.exe --models` for a real connectivity probe.
+//   * Test connections only on explicit user action, without redirects.
+//     Vision tests send a synthetic image, never a desktop capture.
 //   * Saving rewrites the whole v2 document through ConfigStore exactly like the
 //     legacy Studio backend; unknown top-level JSON keys are preserved.
 //
@@ -144,6 +143,11 @@ public:
     // "UI 识别预览（实时画面）" is a runtime Studio toggle, not a persisted
     // Config value: callers keep the current state and may push it back in.
     using LiveVisionCallback = std::function<void(bool enabled)>;
+    // Fired after the user picks a different interface language. The choice is
+    // already persisted (Public/config.txt `option ui_language`) when this runs, so
+    // the host only has to rebuild its visible text — typically by re-creating the
+    // window contents (or calling a refresh() that re-runs every setText()).
+    using LanguageCallback = std::function<void()>;
 
     explicit BasicSettingsPanel(SettingsContext& context, QWidget* parent = nullptr);
     ~BasicSettingsPanel() override;
@@ -156,6 +160,9 @@ public:
     // Setting a callback emits the current state immediately.
     void setAppearanceCallback(AppearanceCallback callback);
     void setLiveVisionCallback(LiveVisionCallback callback);
+    // Language change hook; see LanguageCallback above. Not invoked immediately —
+    // only when the user actually switches language.
+    void setLanguageCallback(LanguageCallback callback);
     bool liveVisionEnabled() const;
     // Update the checkbox without persisting anything or re-invoking the callback.
     void setLiveVisionEnabled(bool enabled);
@@ -193,6 +200,7 @@ public:
     // Convenience passthroughs for hosts that only keep the container.
     void setAppearanceCallback(BasicSettingsPanel::AppearanceCallback callback);
     void setLiveVisionCallback(BasicSettingsPanel::LiveVisionCallback callback);
+    void setLanguageCallback(BasicSettingsPanel::LanguageCallback callback);
     bool liveVisionEnabled() const;
     void setLiveVisionEnabled(bool enabled);
 

@@ -132,6 +132,7 @@ int estimateTokens(const std::vector<ChatMessage>& messages) {
     for (auto& m : messages) {
         total += estimateTokens(m.text);
         if (!m.imageBase64.empty()) total += kImageTokens;
+        total += static_cast<long>(m.images.size()) * kImageTokens;
     }
     return (int)total;
 }
@@ -184,7 +185,10 @@ bool Conversation::compactIfNeeded() {
         else evidence.push_back(msg);
     }
     if (estimateTokens(pinned) > budget_) {
-        for (auto& msg : pinned) msg.imageBase64.clear();
+        for (auto& msg : pinned) {
+            msg.imageBase64.clear();
+            msg.images.clear();
+        }
         if (estimateTokens(pinned) > budget_) return false;
     }
     const size_t tailLimit = std::min<size_t>(evidence.size(), 6);
@@ -236,12 +240,13 @@ void Conversation::dropOldImages(int keepNewest) {
     if (keepNewest < 0) keepNewest = 0;
     int kept = 0;
     for (auto it = messages_.rbegin(); it != messages_.rend(); ++it) {
-        if (it->imageBase64.empty()) continue;
+        if (it->imageBase64.empty() && it->images.empty()) continue;
         if (kept < keepNewest) {
             kept++;
             continue;
         }
         it->imageBase64.clear();
+        it->images.clear();
     }
 }
 
@@ -255,6 +260,11 @@ std::string Conversation::dumpForLog() const {
            << "t";
         if (m.keepAlways) os << " *keep";
         if (!m.imageBase64.empty()) os << " [image " << (m.imageBase64.size() / 1024) << "KB]";
+        if (!m.images.empty()) {
+            size_t bytes = 0;
+            for (const auto& img : m.images) bytes += img.base64.size();
+            os << " [images " << m.images.size() << " " << (bytes / 1024) << "KB]";
+        }
         os << "\n    ";
         std::string text = m.text;
         if (text.size() > 600) text = utf8Truncate(text, 600);

@@ -46,6 +46,10 @@
 #include "paperclip/vision/image.h"
 #include "paperclip/vision/resolver.h"
 
+#include "qt_studio/i18n.h"
+
+namespace i18n = pc::qtstudio;
+
 namespace pc::qtstudio {
 
 namespace {
@@ -131,7 +135,7 @@ QColor sourceColor(ElementSource source) {
 }
 
 QString capsText(uint32_t caps) {
-    if (caps == CapNone) return QStringLiteral("无");
+    if (caps == CapNone) return i18n::tr("无", "None");
     static const struct {
         uint32_t bit;
         const char* name;
@@ -144,7 +148,7 @@ QString capsText(uint32_t caps) {
     for (const auto& cap : kCaps) {
         if ((caps & cap.bit) != 0) parts << QString::fromLatin1(cap.name);
     }
-    return parts.isEmpty() ? QStringLiteral("无") : parts.join(QStringLiteral(", "));
+    return parts.isEmpty() ? i18n::tr("无", "None") : parts.join(QStringLiteral(", "));
 }
 
 QString elementDetails(const Snapshot& /*snapshot*/, const Element& element) {
@@ -157,8 +161,8 @@ QString elementDetails(const Snapshot& /*snapshot*/, const Element& element) {
     if (!text.isEmpty()) rows << QStringLiteral("text: %1").arg(text);
     const QString value = truncateText(QString::fromStdString(element.value), 200);
     if (!value.isEmpty()) rows << QStringLiteral("value: %1").arg(value);
-    rows << QStringLiteral("bounds: %1  （图像坐标）").arg(formatRect(element.bounds));
-    rows << QStringLiteral("screen: %1  （桌面坐标）").arg(formatRect(element.screenBounds));
+    rows << i18n::tr("bounds: %1  （图像坐标）", "bounds: %1  (image space)").arg(formatRect(element.bounds));
+    rows << i18n::tr("screen: %1  （桌面坐标）", "screen: %1  (desktop space)").arg(formatRect(element.screenBounds));
     rows << QStringLiteral("caps: %1").arg(capsText(element.caps));
 
     QStringList state;
@@ -168,7 +172,7 @@ QString elementDetails(const Snapshot& /*snapshot*/, const Element& element) {
     if (element.selected) state << QStringLiteral("selected");
     if (element.checked) state << QStringLiteral("checked");
     if (element.offscreen) state << QStringLiteral("offscreen");
-    rows << QStringLiteral("state: %1").arg(state.isEmpty() ? QStringLiteral("默认") : state.join(QStringLiteral(", ")));
+    rows << QStringLiteral("state: %1").arg(state.isEmpty() ? i18n::tr("默认", "default") : state.join(QStringLiteral(", ")));
 
     if (!element.automationId.empty()) rows << QStringLiteral("automationId: %1").arg(QString::fromStdString(element.automationId));
     if (!element.className.empty()) rows << QStringLiteral("class: %1").arg(QString::fromStdString(element.className));
@@ -184,11 +188,11 @@ QString elementDetails(const Snapshot& /*snapshot*/, const Element& element) {
 
 QString ocrLineDetails(const Snapshot& snapshot, int lineIndex) {
     if (lineIndex < 0 || lineIndex >= static_cast<int>(snapshot.ocrLines.size())) {
-        return QStringLiteral("OCR 文本行 #%1 不存在（快照已更新？）").arg(lineIndex);
+        return i18n::tr("OCR 文本行 #%1 不存在（快照已更新？）", "OCR line #%1 does not exist (the snapshot may have changed)").arg(lineIndex);
     }
     const OcrLine& line = snapshot.ocrLines[static_cast<size_t>(lineIndex)];
     QStringList rows;
-    rows << QStringLiteral("OCR 文本行 #%1").arg(lineIndex);
+    rows << i18n::tr("OCR 文本行 #%1", "OCR line #%1").arg(lineIndex);
     rows << QStringLiteral("bounds: %1").arg(formatRect(line.bounds));
     rows << QStringLiteral("confidence: %1").arg(static_cast<double>(line.confidence), 0, 'f', 2);
     rows << QStringLiteral("text: %1").arg(truncateText(QString::fromStdString(line.text), 400));
@@ -262,7 +266,7 @@ VisionPanel::VisionPanel(QWidget* parent) : QWidget(parent) {
     updateChrome();
     updateStats();
     updateDetails();
-    setStatus(QStringLiteral("视觉工作台就绪：本地采集 / UIA / OCR，不联网、不注入输入。实时画面默认关闭。"));
+    setStatus(i18n::tr("视觉工作台就绪：本地采集 / UIA / OCR，不联网、不注入输入。实时画面默认关闭。", "Vision workbench ready: local capture, UIA and OCR. No network access, no input injection. Live view is off by default."));
 }
 
 VisionPanel::~VisionPanel() {
@@ -290,7 +294,7 @@ void VisionPanel::attachEngine(pc::VisionEngine* engine) {
     m_engineError.clear();
     updateChrome();
     updateStats();
-    setStatus(engine ? QStringLiteral("已附着宿主视觉引擎。") : QStringLiteral("已断开视觉引擎。"));
+    setStatus(engine ? i18n::tr("已附着宿主视觉引擎。", "Attached to the host vision engine.") : i18n::tr("已断开视觉引擎。", "Detached from the vision engine."));
 }
 
 void VisionPanel::setEngineMutex(std::mutex* mutex) {
@@ -309,7 +313,7 @@ bool VisionPanel::initializeEngine(const pc::VisionConfig& config, QString* erro
         return true;
     }
     if (!m_engine->initialize(config)) {
-        const QString message = QStringLiteral("视觉引擎初始化失败（本地采集 / UIA / OCR 不可用？）");
+        const QString message = i18n::tr("视觉引擎初始化失败（本地采集 / UIA / OCR 不可用？）", "Vision engine failed to initialise (is local capture / UIA / OCR available?)");
         m_engineError = message;
         if (error) *error = message;
         setStatus(message);
@@ -317,7 +321,7 @@ bool VisionPanel::initializeEngine(const pc::VisionConfig& config, QString* erro
         return false;
     }
     m_engineError.clear();
-    setStatus(QStringLiteral("视觉引擎已就绪（本地）。"));
+    setStatus(i18n::tr("视觉引擎已就绪（本地）。", "Vision engine ready (local)."));
     updateChrome();
     updateStats();
     return true;
@@ -360,7 +364,7 @@ void VisionPanel::shutdownEngine() {
     updateDetails();
     updateGroundingList();
     if (m_canvas) m_canvas->update();
-    setStatus(QStringLiteral("视觉引擎已关闭。"));
+    setStatus(i18n::tr("视觉引擎已关闭。", "Vision engine closed."));
 }
 
 bool VisionPanel::engineReady() const {
@@ -462,7 +466,7 @@ void VisionPanel::startLive(int intervalMs) {
     m_live.store(true);
     m_worker = std::thread([this] { workerLoop(); });
     updateChrome();
-    setStatus(QStringLiteral("实时画面已启用：每 %1 ms 本地采集一次（不联网）。").arg(m_intervalMs));
+    setStatus(i18n::tr("实时画面已启用：每 %1 ms 本地采集一次（不联网）。", "Live view enabled: capturing locally every %1 ms (no network).").arg(m_intervalMs));
 }
 
 void VisionPanel::stopLive() {
@@ -475,7 +479,7 @@ void VisionPanel::stopLive() {
     m_live.store(false);
     m_workerRunning.store(false);
     updateChrome();
-    setStatus(QStringLiteral("实时画面已停止（保留最后一帧，可静态查看）。"));
+    setStatus(i18n::tr("实时画面已停止（保留最后一帧，可静态查看）。", "Live view stopped (the last frame is kept for static inspection)."));
 }
 
 void VisionPanel::stopWorker() {
@@ -494,7 +498,7 @@ void VisionPanel::workerLoop() {
             EngineLock lock(m_engineMutex);
             pc::VisionEngine* engine = m_engine;
             if (engine == nullptr || !engine->ready()) {
-                error = "视觉引擎未就绪";
+                error = i18n::tr("视觉引擎未就绪", "Vision engine not ready").toStdString();
             } else {
                 const pc::VisionConfig& config = engine->config();
                 pc::PerceiveOptions options;
@@ -525,7 +529,7 @@ void VisionPanel::workerLoop() {
 
 void VisionPanel::refreshNow(bool quick) {
     if (m_live.load()) {
-        setStatus(QStringLiteral("实时画面运行中：请先停止实时画面，或等待下一帧。"));
+        setStatus(i18n::tr("实时画面运行中：请先停止实时画面，或等待下一帧。", "Live view is running. Stop it first, or wait for the next frame."));
         return;
     }
     if (!m_engine) {
@@ -554,7 +558,7 @@ void VisionPanel::refreshNow(bool quick) {
         m_pendingError.clear();
         ++m_pendingSeq;
     }
-    setStatus(quick ? QStringLiteral("单次感知完成（快速模式）。") : QStringLiteral("单次感知完成。"));
+    setStatus(quick ? i18n::tr("单次感知完成（快速模式）。", "Single perception pass complete (fast mode).") : i18n::tr("单次感知完成。", "Single perception pass complete."));
     tickUi();
 }
 
@@ -652,7 +656,7 @@ QString VisionPanel::selectionDetails() const {
         snapshot = m_displayedSnapshot ? m_displayedSnapshot : m_pendingSnapshot;
     }
     if (!snapshot) {
-        return QStringLiteral("暂无快照。\n\n点击「初始化引擎」+「启用实时画面」开始本地感知，\n或由宿主调用 setPreviewSnapshot() 注入离线快照。");
+        return i18n::tr("暂无快照。\n\n点击「初始化引擎」+「启用实时画面」开始本地感知，\n或由宿主调用 setPreviewSnapshot() 注入离线快照。", "No snapshot yet.\n\nClick “Initialize engine” and “Enable live view” to start local perception,\nor have the host push an offline snapshot with setPreviewSnapshot().");
     }
     if (m_selectedElementId >= 0) {
         if (const pc::Element* element = snapshot->element(m_selectedElementId)) {
@@ -662,10 +666,9 @@ QString VisionPanel::selectionDetails() const {
     if (m_selectedOcrLine >= 0) {
         return ocrLineDetails(*snapshot, m_selectedOcrLine);
     }
-    return QStringLiteral(
-        "在画面中点击一个元素或 OCR 文本行查看详情。\n\n"
+    return i18n::tr("在画面中点击一个元素或 OCR 文本行查看详情。\n\n"
         "滚轮缩放 · 拖动平移 · F5 立即感知 · F7 切换叠加层\n"
-        "右侧「Grounding 定位」可离线运行本地 resolver。");
+        "右侧「Grounding 定位」可离线运行本地 resolver。", "Click an element or an OCR line on the canvas to inspect it.\n\nWheel to zoom · drag to pan · F5 to perceive now · F7 to toggle overlays\nThe Grounding resolver on the right runs entirely offline.");
 }
 
 void VisionPanel::applySelection(int elementId, int ocrLine, bool notify) {
@@ -692,12 +695,12 @@ void VisionPanel::applySelection(int elementId, int ocrLine, bool notify) {
 void VisionPanel::runGrounding(const QString& query) {
     const QString trimmed = query.trimmed();
     if (trimmed.isEmpty()) {
-        setStatus(QStringLiteral("请输入定位描述，例如「保存按钮」「用户名输入框」。"));
+        setStatus(i18n::tr("请输入定位描述，例如「保存按钮」「用户名输入框」。", "Describe what to find, for example “Save button” or “Username field”."));
         return;
     }
     auto snapshot = currentSnapshot();
     if (!snapshot) {
-        setStatus(QStringLiteral("暂无快照，无法定位。请先启用实时画面或注入离线快照。"));
+        setStatus(i18n::tr("暂无快照，无法定位。请先启用实时画面或注入离线快照。", "No snapshot to ground against. Enable live view or push an offline snapshot first."));
         return;
     }
 
@@ -722,13 +725,13 @@ void VisionPanel::runGrounding(const QString& query) {
     if (m_canvas) m_canvas->update();
 
     if (!m_groundResult.candidates.empty()) {
-        setStatus(QStringLiteral("定位「%1」：%2 个候选，最佳 #%3（score %4）。")
+        setStatus(i18n::tr("定位「%1」：%2 个候选，最佳 #%3（score %4）。", "Grounding “%1”: %2 candidates, best #%3 (score %4).")
                       .arg(trimmed)
                       .arg(static_cast<int>(m_groundResult.candidates.size()))
                       .arg(m_groundResult.best.element.id)
                       .arg(static_cast<double>(m_groundResult.best.score), 0, 'f', 2));
     } else {
-        setStatus(QStringLiteral("定位「%1」：未找到候选（可尝试缩短描述或放宽 minScore）。").arg(trimmed));
+        setStatus(i18n::tr("定位「%1」：未找到候选（可尝试缩短描述或放宽 minScore）。", "Grounding “%1”: no candidates (try a shorter description or a lower minScore).").arg(trimmed));
     }
 }
 
@@ -757,13 +760,13 @@ void VisionPanel::buildUi() {
 
     auto* toolbar = new QHBoxLayout();
     toolbar->setSpacing(6);
-    m_liveButton = new QPushButton(QStringLiteral("启用实时画面"), this);
-    m_refreshButton = new QPushButton(QStringLiteral("立即感知"), this);
-    m_initButton = new QPushButton(QStringLiteral("初始化引擎"), this);
+    m_liveButton = new QPushButton(i18n::tr("启用实时画面", "Enable live view"), this);
+    m_refreshButton = new QPushButton(i18n::tr("立即感知", "Perceive now"), this);
+    m_initButton = new QPushButton(i18n::tr("初始化引擎", "Initialize engine"), this);
     m_fitButton = new QPushButton(QStringLiteral("Fit"), this);
-    m_zoomLabel = new QLabel(QStringLiteral("缩放 100%"), this);
+    m_zoomLabel = new QLabel(i18n::tr("缩放 100%", "Zoom 100%"), this);
     m_zoomLabel->setMinimumWidth(78);
-    m_engineLabel = new QLabel(QStringLiteral("引擎: 未连接"), this);
+    m_engineLabel = new QLabel(i18n::tr("引擎: 未连接", "Engine: not connected"), this);
     m_engineLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     toolbar->addWidget(m_liveButton);
     toolbar->addWidget(m_refreshButton);
@@ -779,15 +782,15 @@ void VisionPanel::buildUi() {
     m_uiaBox = new QCheckBox(QStringLiteral("UIA"), this);
     m_cvBox = new QCheckBox(QStringLiteral("CV"), this);
     m_ocrBox = new QCheckBox(QStringLiteral("OCR"), this);
-    m_groundBox = new QCheckBox(QStringLiteral("候选"), this);
-    m_labelsBox = new QCheckBox(QStringLiteral("标签"), this);
-    m_crosshairBox = new QCheckBox(QStringLiteral("准星"), this);
+    m_groundBox = new QCheckBox(i18n::tr("候选", "Candidates"), this);
+    m_labelsBox = new QCheckBox(i18n::tr("标签", "Labels"), this);
+    m_crosshairBox = new QCheckBox(i18n::tr("准星", "Crosshair"), this);
     for (QCheckBox* box : {m_uiaBox, m_cvBox, m_ocrBox, m_groundBox, m_labelsBox, m_crosshairBox}) {
         box->setChecked(true);
         overlayRow->addWidget(box);
     }
     overlayRow->addStretch(1);
-    m_saveButton = new QPushButton(QStringLiteral("保存预览 PNG"), this);
+    m_saveButton = new QPushButton(i18n::tr("保存预览 PNG", "Save preview PNG"), this);
     overlayRow->addWidget(m_saveButton);
     root->addLayout(overlayRow);
 
@@ -800,25 +803,25 @@ void VisionPanel::buildUi() {
     sideLayout->setContentsMargins(4, 0, 0, 0);
     sideLayout->setSpacing(8);
 
-    auto* detailsGroup = new QGroupBox(QStringLiteral("选中详情"), side);
+    auto* detailsGroup = new QGroupBox(i18n::tr("选中详情", "Selection details"), side);
     auto* detailsLayout = new QVBoxLayout(detailsGroup);
     detailsLayout->setContentsMargins(6, 6, 6, 6);
     m_details = new QPlainTextEdit(detailsGroup);
     m_details->setReadOnly(true);
     m_details->setFont(monoFont(9));
     m_details->setMinimumHeight(160);
-    m_details->setPlaceholderText(QStringLiteral("在画面中点击一个元素 / OCR 文本行"));
+    m_details->setPlaceholderText(i18n::tr("在画面中点击一个元素 / OCR 文本行", "Click an element or an OCR line on the canvas"));
     detailsLayout->addWidget(m_details);
     sideLayout->addWidget(detailsGroup, 2);
 
-    auto* groundGroup = new QGroupBox(QStringLiteral("Grounding 定位（离线可用）"), side);
+    auto* groundGroup = new QGroupBox(i18n::tr("Grounding 定位（离线可用）", "Grounding (works offline)"), side);
     auto* groundLayout = new QVBoxLayout(groundGroup);
     groundLayout->setContentsMargins(6, 6, 6, 6);
     groundLayout->setSpacing(4);
     auto* groundRow = new QHBoxLayout();
     m_groundQuery = new QLineEdit(groundGroup);
-    m_groundQuery->setPlaceholderText(QStringLiteral("例如：保存按钮 / 用户名输入框"));
-    auto* groundButton = new QPushButton(QStringLiteral("定位"), groundGroup);
+    m_groundQuery->setPlaceholderText(i18n::tr("例如：保存按钮 / 用户名输入框", "e.g. Save button / Username field"));
+    auto* groundButton = new QPushButton(i18n::tr("定位", "Ground"), groundGroup);
     groundRow->addWidget(m_groundQuery, 1);
     groundRow->addWidget(groundButton);
     groundLayout->addLayout(groundRow);
@@ -828,7 +831,7 @@ void VisionPanel::buildUi() {
     groundLayout->addWidget(m_groundList, 1);
     sideLayout->addWidget(groundGroup, 1);
 
-    auto* statsGroup = new QGroupBox(QStringLiteral("引擎 / 统计"), side);
+    auto* statsGroup = new QGroupBox(i18n::tr("引擎 / 统计", "Engine / statistics"), side);
     auto* statsLayout = new QVBoxLayout(statsGroup);
     statsLayout->setContentsMargins(6, 6, 6, 6);
     m_statsLabel = new QLabel(statsGroup);
@@ -867,24 +870,24 @@ void VisionPanel::buildUi() {
         if (!initializeEngineFromConfig(&error)) {
             setStatus(error);
         } else {
-            setStatus(QStringLiteral("视觉引擎已就绪（本地采集 / UIA / OCR）。"));
+            setStatus(i18n::tr("视觉引擎已就绪（本地采集 / UIA / OCR）。", "Vision engine ready (local capture, UIA and OCR)."));
         }
     });
     connect(m_fitButton, &QPushButton::clicked, this, [this] { fitView(); });
     connect(m_saveButton, &QPushButton::clicked, this, [this] {
         if (m_pixmap.isNull()) {
-            setStatus(QStringLiteral("暂无预览图：先启用实时画面或注入离线快照。"));
+            setStatus(i18n::tr("暂无预览图：先启用实时画面或注入离线快照。", "No preview image yet: enable live view or push an offline snapshot."));
             return;
         }
         const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
         const QString suggested = QDir::currentPath() + QStringLiteral("/UserData/qt_vision_%1.png").arg(stamp);
-        const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("保存预览 PNG"), suggested,
-                                                          QStringLiteral("PNG 图片 (*.png)"));
+        const QString path = QFileDialog::getSaveFileName(this, i18n::tr("保存预览 PNG", "Save preview PNG"), suggested,
+                                                          i18n::tr("PNG 图片 (*.png)", "PNG image (*.png)"));
         if (path.isEmpty()) return;
         if (m_pixmap.save(path, "PNG")) {
-            setStatus(QStringLiteral("已保存: ") + path);
+            setStatus(i18n::tr("已保存: ", "Saved: ") + path);
         } else {
-            setStatus(QStringLiteral("保存失败: ") + path);
+            setStatus(i18n::tr("保存失败: ", "Save failed: ") + path);
         }
     });
 
@@ -951,7 +954,7 @@ void VisionPanel::takePendingSnapshot() {
     }
 
     if (!error.empty()) {
-        const QString message = QStringLiteral("感知失败: ") + QString::fromStdString(error);
+        const QString message = i18n::tr("感知失败: ", "Perception failed: ") + QString::fromStdString(error);
         if (m_engineError != message) {
             m_engineError = message;
             setStatus(message);
@@ -1010,20 +1013,22 @@ void VisionPanel::updateStats() {
             stats = m_engine->stats();
         }
     }
-    rows << (ready ? QStringLiteral("引擎: 就绪")
-                   : (m_engine ? QStringLiteral("引擎: 已附着（未初始化）") : QStringLiteral("引擎: 未连接")));
+    rows << (ready ? i18n::tr("引擎: 就绪", "Engine: ready")
+                   : (m_engine ? i18n::tr("引擎: 已附着（未初始化）", "Engine: attached (not initialised)") : i18n::tr("引擎: 未连接", "Engine: not connected")));
     if (ready) {
-        rows << QStringLiteral("本地: 采集 %1 · UIA %2 · OCR %3")
+        rows << i18n::tr("本地: 采集 %1 · UIA %2 · OCR %3", "Local: capture %1 · UIA %2 · OCR %3")
                     .arg(stats.captureBackend.empty() ? QStringLiteral("?") : QString::fromStdString(stats.captureBackend))
-                    .arg(stats.uiaAvailable ? QStringLiteral("可用") : QStringLiteral("不可用"))
-                    .arg(stats.ocrAvailable ? QString::fromStdString(stats.ocrBackend.empty() ? "可用" : stats.ocrBackend)
-                                            : QStringLiteral("不可用"));
-        rows << QStringLiteral("快照 %1 · 动作 %2 · 校验 %3/%4")
+                    .arg(stats.uiaAvailable ? i18n::tr("可用", "available") : i18n::tr("不可用", "unavailable"))
+                    .arg(stats.ocrAvailable
+                             ? (stats.ocrBackend.empty() ? i18n::tr("可用", "available")
+                                                         : QString::fromStdString(stats.ocrBackend))
+                             : i18n::tr("不可用", "unavailable"));
+        rows << i18n::tr("快照 %1 · 动作 %2 · 校验 %3/%4", "Snapshots %1 · Actions %2 · Verified %3/%4")
                     .arg(static_cast<qulonglong>(stats.snapshots))
                     .arg(static_cast<qulonglong>(stats.actions))
                     .arg(static_cast<qulonglong>(stats.verifiedOk))
                     .arg(static_cast<qulonglong>(stats.verifiedFail));
-        rows << QStringLiteral("均值: 感知 %1ms · 采集 %2 · UIA %3 · CV %4 · OCR %5")
+        rows << i18n::tr("均值: 感知 %1ms · 采集 %2 · UIA %3 · CV %4 · OCR %5", "Average: perceive %1 ms · capture %2 · UIA %3 · CV %4 · OCR %5")
                     .arg(stats.avgPerceiveMs, 0, 'f', 1)
                     .arg(stats.avgCaptureMs, 0, 'f', 1)
                     .arg(stats.avgUiaMs, 0, 'f', 1)
@@ -1037,24 +1042,24 @@ void VisionPanel::updateStats() {
         snapshot = m_displayedSnapshot;
     }
     if (snapshot) {
-        rows << QStringLiteral("当前帧: %1×%2 · 快照 #%3 · 元素 %4 · OCR 行 %5")
+        rows << i18n::tr("当前帧: %1×%2 · 快照 #%3 · 元素 %4 · OCR 行 %5", "Frame: %1×%2 · snapshot #%3 · elements %4 · OCR lines %5")
                     .arg(snapshot->frame.width())
                     .arg(snapshot->frame.height())
                     .arg(static_cast<qulonglong>(snapshot->screenSeq))
                     .arg(static_cast<int>(snapshot->elements.size()))
                     .arg(static_cast<int>(snapshot->ocrLines.size()));
         if (!snapshot->foregroundTitle.empty()) {
-            rows << QStringLiteral("前台: %1").arg(truncateText(QString::fromStdString(snapshot->foregroundTitle), 40));
+            rows << i18n::tr("前台: %1", "Foreground: %1").arg(truncateText(QString::fromStdString(snapshot->foregroundTitle), 40));
         }
-        rows << QStringLiteral("耗时: 采集 %1 · UIA %2 · CV %3 · OCR %4 · 合计 %5 ms")
+        rows << i18n::tr("耗时: 采集 %1 · UIA %2 · CV %3 · OCR %4 · 合计 %5 ms", "Timing: capture %1 · UIA %2 · CV %3 · OCR %4 · total %5 ms")
                     .arg(snapshot->captureMs, 0, 'f', 1)
                     .arg(snapshot->uiaMs, 0, 'f', 1)
                     .arg(snapshot->cvMs, 0, 'f', 1)
                     .arg(snapshot->ocrMs, 0, 'f', 1)
                     .arg(snapshot->totalMs, 0, 'f', 1);
     }
-    rows << QStringLiteral("面板: %1 · FPS %2 · 帧龄 %3 ms · 缩放 %4%")
-                .arg(m_live.load() ? QStringLiteral("实时") : QStringLiteral("暂停"))
+    rows << i18n::tr("面板: %1 · FPS %2 · 帧龄 %3 ms · 缩放 %4%", "Panel: %1 · %2 fps · frame age %3 ms · zoom %4%")
+                .arg(m_live.load() ? i18n::tr("实时", "live") : i18n::tr("暂停", "paused"))
                 .arg(m_fps, 0, 'f', 1)
                 .arg(m_lastFrameAtMs > 0.0 ? nowMs() - m_lastFrameAtMs : 0.0, 0, 'f', 0)
                 .arg(qRound(m_zoom * 100.0f));
@@ -1071,7 +1076,7 @@ void VisionPanel::updateGroundingList() {
     if (m_groundList == nullptr) return;
     m_groundList->clear();
     if (m_groundResult.candidates.empty()) {
-        auto* item = new QListWidgetItem(QStringLiteral("（尚未定位）"), m_groundList);
+        auto* item = new QListWidgetItem(i18n::tr("（尚未定位）", "(not grounded yet)"), m_groundList);
         item->setFlags(Qt::NoItemFlags);
         item->setData(Qt::UserRole, -1);
         return;
@@ -1095,21 +1100,21 @@ void VisionPanel::updateGroundingList() {
         ++rank;
     }
     if (!m_groundResult.found) {
-        auto* note = new QListWidgetItem(QStringLiteral("（未命中，仅显示低分候选）"), m_groundList);
+        auto* note = new QListWidgetItem(i18n::tr("（未命中，仅显示低分候选）", "(no match - showing low-score candidates only)"), m_groundList);
         note->setFlags(Qt::NoItemFlags);
         note->setData(Qt::UserRole, -1);
     }
 }
 
 void VisionPanel::updateChrome() {
-    if (m_liveButton != nullptr) m_liveButton->setText(m_live.load() ? QStringLiteral("停止实时画面") : QStringLiteral("启用实时画面"));
+    if (m_liveButton != nullptr) m_liveButton->setText(m_live.load() ? i18n::tr("停止实时画面", "Stop live view") : i18n::tr("启用实时画面", "Enable live view"));
     const bool ready = engineReady();
     if (m_refreshButton) m_refreshButton->setEnabled(!m_live.load());
-    if (m_initButton) m_initButton->setText(ready ? QStringLiteral("重启引擎") : QStringLiteral("初始化引擎"));
-    if (m_zoomLabel) m_zoomLabel->setText(QStringLiteral("缩放 %1%").arg(qRound(m_zoom * 100.0f)));
+    if (m_initButton) m_initButton->setText(ready ? i18n::tr("重启引擎", "Restart engine") : i18n::tr("初始化引擎", "Initialize engine"));
+    if (m_zoomLabel) m_zoomLabel->setText(i18n::tr("缩放 %1%", "Zoom %1%").arg(qRound(m_zoom * 100.0f)));
     if (m_engineLabel) {
-        const QString engineText = ready ? QStringLiteral("引擎: 就绪")
-                                         : (m_engine ? QStringLiteral("引擎: 未初始化") : QStringLiteral("引擎: 未连接"));
+        const QString engineText = ready ? i18n::tr("引擎: 就绪", "Engine: ready")
+                                         : (m_engine ? i18n::tr("引擎: 未初始化", "Engine: not initialised") : i18n::tr("引擎: 未连接", "Engine: not connected"));
         if (m_engineLabel->text() != engineText) m_engineLabel->setText(engineText);
     }
 }
@@ -1156,10 +1161,10 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
     auto snapshot = currentSnapshot();
     if (!snapshot || snapshot->frame.empty()) {
         const bool hasEngine = engineReady();
-        const QString title = hasEngine ? QStringLiteral("实时画面已关闭") : QStringLiteral("等待快照");
+        const QString title = hasEngine ? i18n::tr("实时画面已关闭", "Live view is off") : i18n::tr("等待快照", "Waiting for a snapshot");
         const QString body =
-            hasEngine ? QStringLiteral("实时画面默认关闭以节省资源。\n点击「启用实时画面」开始本地采集（UIA / OCR / CV），\n也可以由宿主 setPreviewSnapshot() 注入离线快照。")
-                      : QStringLiteral("没有可用引擎。\n点击「初始化引擎」启动本地采集 / UIA / OCR，\n或由宿主 attachEngine() 共享引擎；\nsetPreviewSnapshot() 可直接预览离线快照。");
+            hasEngine ? i18n::tr("实时画面默认关闭以节省资源。\n点击「启用实时画面」开始本地采集（UIA / OCR / CV），\n也可以由宿主 setPreviewSnapshot() 注入离线快照。", "Live view is off by default to save resources.\nClick “Enable live view” to start local capture (UIA / OCR / CV),\nor have the host push an offline snapshot with setPreviewSnapshot().")
+                      : i18n::tr("没有可用引擎。\n点击「初始化引擎」启动本地采集 / UIA / OCR，\n或由宿主 attachEngine() 共享引擎；\nsetPreviewSnapshot() 可直接预览离线快照。", "No engine available.\nClick “Initialize engine” to start local capture / UIA / OCR,\nor let the host share one through attachEngine();\nsetPreviewSnapshot() previews an offline snapshot directly.");
         const qreal cardWidth = std::min<qreal>(static_cast<qreal>(area.width()) - 80.0, 560.0);
         const qreal cardHeight = 180.0;
         const QRectF card(area.center().x() - cardWidth / 2.0, area.center().y() - cardHeight / 2.0, cardWidth, cardHeight);
@@ -1181,7 +1186,7 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
         painter.setPen(QColor(100, 116, 139));
         painter.drawText(QRect(area.left() + 16, area.bottom() - 28, area.width() - 32, 20),
                          Qt::AlignLeft | Qt::AlignVCenter,
-                         QStringLiteral("本地视觉 · 不联网 · 不注入输入 · 不含 CAPTCHA"));
+                         i18n::tr("本地视觉 · 不联网 · 不注入输入 · 不含 CAPTCHA", "Local vision · no network · no input injection · no CAPTCHA"));
         return;
     }
 
@@ -1226,8 +1231,32 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
     std::vector<QRectF> labelRects;
 
     const QFont labelFont = monoFont(8.5);
+    m_drawnUiaBoxes = 0;
+    m_drawnCvBoxes = 0;
     if (m_overlayUia || m_overlayCv) {
         painter.setFont(labelFont);
+        // CV candidates are a noisy hint layer: a contour pass over a real desktop easily yields
+        // hundreds of boxes, and drawing them all produced the "乱框" (stray rectangles) the user
+        // saw. Keep only control-sized boxes that UIA did not already describe, and cap the count.
+        std::vector<std::pair<pc::RectI, bool>> uiaRects;
+        if (m_overlayCv) {
+            uiaRects.reserve(snapshot->elements.size());
+            for (const pc::Element& element : snapshot->elements) {
+                if (element.source == pc::ElementSource::Cv || element.bounds.empty()) continue;
+                uiaRects.emplace_back(element.bounds, element.clickable() || element.textInput());
+            }
+        }
+        const auto cvNestedInUia = [&uiaRects](const pc::RectI& box) {
+            for (const auto& outer : uiaRects) {
+                if (!outer.first.contains(box) || box.area() >= outer.first.area()) continue;
+                // A big container (window/pane) says nothing about a small contour inside it, so a
+                // copy of an actionable control or a tightly wrapped parent is what counts as noise.
+                if (outer.second || outer.first.area() <= box.area() * 6) return true;
+            }
+            return false;
+        };
+        const int frameArea = frameWidth * frameHeight;
+        int cvDrawn = 0;
         int drawn = 0;
         for (const pc::Element& element : snapshot->elements) {
             if (element.bounds.empty()) continue;
@@ -1236,7 +1265,18 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
             if (isCv && !m_overlayCv) continue;
             if (!isCv && !m_overlayUia) continue;
             if (element.offscreen) continue;
+            if (isCv) {
+                if (cvDrawn >= 150) continue;
+                if (element.bounds.w < 16 || element.bounds.h < 12) continue;
+                if (frameArea > 0 && element.bounds.area() > frameArea / 3) continue;
+                if (cvNestedInUia(element.bounds)) continue;
+            }
             const QRectF rect = mapRect(element.bounds);
+            // A stale UIA cache can describe controls that no longer overlap the captured frame;
+            // drawing those produced boxes hugging the canvas edge with nothing under them.
+            if (element.bounds.right() <= 0 || element.bounds.bottom() <= 0 ||
+                element.bounds.x >= frameWidth || element.bounds.y >= frameHeight)
+                continue;
             if (!isVisible(rect)) continue;
             if (rect.width() < 1.0 && rect.height() < 1.0) continue;
 
@@ -1244,10 +1284,17 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
             const bool hovered = element.id == m_hoverElementId;
             QColor color = isCv ? sourceColor(pc::ElementSource::Cv) : roleColor(element.role);
             if (!element.enabled) color = QColor(color.red(), color.green(), color.blue(), 150);
-            painter.setPen(QPen(color, selected ? 3.0 : 1.4, isCv ? Qt::DashLine : Qt::SolidLine));
+            if (isCv && !selected && !hovered) color = QColor(color.red(), color.green(), color.blue(), 96);
+            painter.setPen(QPen(color, selected ? 3.0 : (isCv ? 1.0 : 1.4), isCv ? Qt::DotLine : Qt::SolidLine));
             painter.setBrush(Qt::NoBrush);
             if (hovered) painter.setBrush(QColor(color.red(), color.green(), color.blue(), 40));
             painter.drawRect(rect);
+            if (isCv) {
+                ++cvDrawn;
+                ++m_drawnCvBoxes;
+            } else {
+                ++m_drawnUiaBoxes;
+            }
 
             if (selected) {
                 painter.setPen(QPen(QColor(255, 255, 255, 230), 2.0));
@@ -1255,7 +1302,7 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
                 painter.drawRect(rect.adjusted(-2.0, -2.0, 2.0, 2.0));
             }
 
-            const bool wantLabel = selected || hovered || (m_overlayLabels && zoom >= 0.55f);
+            const bool wantLabel = selected || hovered || (m_overlayLabels && !isCv && zoom >= 0.55f);
             if (wantLabel && labels.size() < 160) {
                 QString text = QStringLiteral("#%1 %2").arg(element.id).arg(QString::fromUtf8(roleName(element.role)));
                 const QString content = QString::fromStdString(element.text.empty() ? element.value : element.text);
@@ -1393,7 +1440,7 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
             QString method = m_actionMarkerMethod.trimmed();
             if (method.isEmpty()) method = QStringLiteral("action");
             if (method.size() > 26) method = method.left(25) + QStringLiteral("…");
-            const QString caption = QStringLiteral("最近动作 · %1 · screen(%2,%3)")
+            const QString caption = i18n::tr("最近动作 · %1 · screen(%2,%3)", "Last action · %1 · screen(%2,%3)")
                                         .arg(method)
                                         .arg(m_actionMarkerScreen.x)
                                         .arg(m_actionMarkerScreen.y);
@@ -1453,7 +1500,7 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
         painter.drawText(box.adjusted(pad, 0.0, -pad, 0.0), Qt::AlignLeft | Qt::AlignVCenter, text);
     };
 
-    const QString topLeft = QStringLiteral("缩放 %1% · %2×%3 · 元素 %4 · OCR %5 · 快照 #%6")
+    const QString topLeft = i18n::tr("缩放 %1% · %2×%3 · 元素 %4 · OCR %5 · 快照 #%6", "Zoom %1% · %2×%3 · elements %4 · OCR %5 · snapshot #%6")
                                 .arg(qRound(zoom * 100.0f))
                                 .arg(frameWidth)
                                 .arg(frameHeight)
@@ -1463,20 +1510,20 @@ void VisionPanel::paintCanvas(QPainter& painter, const QRect& area) {
     drawBadge(topLeft, area.left() + 8, area.top() + 8, false, false);
 
     const QString topRight = m_live.load()
-                                 ? QStringLiteral("实时 · FPS %1 · 间隔 %2 ms · 本地").arg(m_fps, 0, 'f', 1).arg(m_intervalMs)
-                                 : QStringLiteral("暂停 · 静态预览 · 本地视觉");
+                                 ? i18n::tr("实时 · FPS %1 · 间隔 %2 ms · 本地", "Live · %1 fps · %2 ms interval · local").arg(m_fps, 0, 'f', 1).arg(m_intervalMs)
+                                 : i18n::tr("暂停 · 静态预览 · 本地视觉", "Paused · static preview · local vision");
     drawBadge(topRight, area.right() - 8, area.top() + 8, true, false);
 
     QString bottomLeft;
     if (m_pointer.valid) {
-        bottomLeft = QStringLiteral("光标 img (%1,%2) · screen (%3,%4)")
+        bottomLeft = i18n::tr("光标 img (%1,%2) · screen (%3,%4)", "Cursor img (%1,%2) · screen (%3,%4)")
                          .arg(m_pointer.image.x)
                          .arg(m_pointer.image.y)
                          .arg(m_pointer.screen.x)
                          .arg(m_pointer.screen.y);
         if (!m_pointer.label.isEmpty()) bottomLeft += QStringLiteral(" · ") + truncateText(m_pointer.label, 32);
     } else {
-        bottomLeft = QStringLiteral("滚轮缩放 · 拖动平移 · 左键选择 · F5 感知 · F7 叠加开关");
+        bottomLeft = i18n::tr("滚轮缩放 · 拖动平移 · 左键选择 · F5 感知 · F7 叠加开关", "Wheel zoom · drag pan · left click selects · F5 perceive · F7 overlays");
     }
     drawBadge(bottomLeft, area.left() + 8, area.bottom() - 8, false, true);
 }

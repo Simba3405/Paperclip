@@ -36,10 +36,10 @@ PointI getCursorPos();                    // desktop physical pixels
 RectI getCursorRect();                    // small rect around the cursor for highlighting
 
 // --- keyboard ---
-void keyPressCombo(const std::string& combo);          // "ctrl+shift+s", "enter", "f5"
+bool keyPressCombo(const std::string& combo, void* expectedForeground = nullptr);
 void keyDownVirtual(int vkCode);
 void keyUpVirtual(int vkCode);
-void typeUnicode(const std::string& utf8, int perCharDelayMs = 8);
+bool typeUnicode(const std::string& utf8, int perCharDelayMs = 8, void* expectedForeground = nullptr);
 void typeAsciiFast(const std::string& ascii);
 
 // --- text/clipboard ---

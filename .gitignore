@@ -1,18 +1,61 @@
+# ---- build output -------------------------------------------------------
 /build*/
 /dist/
+/dist-*/
+.staging-*/
+*.obj
+*.o
+*.exe
+*.dll
+*.a
+*.lib
+*.pdb
+*.ilk
+*.exp
+
+# ---- local runtime state ------------------------------------------------
+# UserData holds screenshots, recordings, session history and logs from your
+# own runs. Never commit it; only the empty directory is kept.
 /UserData/*
 !/UserData/.gitkeep
+
+# Real provider keys live in Public/config.txt. Only the example is tracked.
 /Public/config.*
 !/Public/config.txt.example
 /pc_vision_prov_cfg_*.txt
-/aqtinstall.log
-/plugins/openhacker/
-*.gguf
+
+# ---- scratch / diagnostics ---------------------------------------------
 *.log
+*.err
 *.bak
+*.bak_*
 *.part
-*.pyc
-__pycache__/
+*.tmp
+*.pid
+*.zip
+/aqtinstall.log
+/smoke-*/
+/_smoke*/
+
+# test run artifacts (mock server logs, request dumps, port files)
+/tests/e2e/_runs/
+/tests/e2e/_tmp/
+/scripts/w4/
+
+# ---- private plugins ----------------------------------------------------
+/plugins/openhacker/
+
+# ---- tooling ------------------------------------------------------------
+.vscode/
+.idea/
+.cache/
+compile_commands.json
+
+# ---- secrets ------------------------------------------------------------
 .env
 .env.*
 !/.env.example
+*.gguf
+*.pkl
+*.pyc
+__pycache__/

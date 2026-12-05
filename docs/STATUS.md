@@ -500,10 +500,22 @@ computer-use 闭环；第二轮按用户要求强化「命令行优先（CLI-fir
 - [x] **策略：命令行优先**：`buildSystemPrompt` 新增「执行策略：命令行优先（CLI-first）」四条
       （能 CLI 完成的不点界面；只有 GUI 专属才用 UI；混合任务先 CLI 准备再 UI 微调；每次 CLI 操作检查退出码/输出）；
       `AgentOptions.cliFirst=false` 时追加策略覆盖说明。
-- [x] **权限策略 ToolPolicy 门禁**：`execute()` 执行前检查 `denied` / `allowUi` / `allowShell` /
-      `allowFileWrite` / `requireApproval*`（有 `askHook` 则询问 y/n，无审批通道则拒绝）；
+- [x] **权限模型：四档 + 弹窗申请**（`include/paperclip/agent/permissions.h` / `src/agent/permissions.cpp`）：
+      动作按影响分五类（`ToolPermission`：Read/Write/Shell/Ui/Net，由 `ToolSpec.permission` 或 `defaultToolPermission(name)` 播种），
+      档位 `PermissionMode` 决定决策（`ReadOnly`/`Workspace`/`Full`/`AutoReview`）：
+      读与联网永远放行；写文件在只读档询问、工作区档按 `pathInsideWorkspace` 判断内外、自动审查档只问越界；
+      命令行除完全权限外永远询问；桌面动作在只读/工作区档询问，自动审查与完全权限直接执行。
+      **运行模式不再剔除工具**（旧的 coding/desktop 白名单互斥已删），所以一个任务可以同时看屏、跑命令、改文件。
+      询问经 `AgentRuntime::setPermissionAskHook(PermissionAskFn)` 传结构化 `PermissionRequest{tool,kind,target,reason,mode}`：
+      Qt Studio、老 ImGui Studio（`drawPermissionDialog`，与浮动 HUD 联动）弹「拒绝 / 允许一次 / 一直允许」，CLI 打印三选一；
+      「一直允许」记在 `ToolPolicy::alwaysAllow`，仅本进程有效。
+      Studio 的权限档可从输入栏菜单（`--permission`）、设置面板下拉框或老 Studio 的 Permissions 面板切换，切换工作区或下次运行自动回默认档。
+      `--dry-run` 下询问降级为放行（不会有动作真的执行）；无审批通道时明确拒绝而不是静默执行。
+      子 Agent 与主 Agent 共用同一个弹窗（`AgentContainer::setPermissionAskHook` 在 `makeSubRuntime` 时下发）。
+- [x] **权限策略 ToolPolicy 遗留门禁**：`execute()` 仍检查 `denied` / `allowUi` / `allowShell` /
+      `allowFileWrite` / `requireApproval*` 作为**附加**限制（与档位叠加，不会被档位放宽）；
       CLI 与容器都从 config option 读取（`deny_tools/allow_ui/allow_shell/allow_file_write/
-      require_approval_ui/require_approval_shell`），子 Agent 继承同一策略。
+      require_approval_ui/require_approval_shell/permission_mode`），子 Agent 继承同一策略与同一审批通道。
 - [x] **token 统计**：ModelClient usage 累计（chatHook 用 `estimateTokens` 估算）；
       每次模型调用回调 `onUsage(prompt, completion, latency)`；`AgentRunResult.promptTokens/completionTokens`；
       CLI 结束打印 `Token: prompt=.. completion=.. total=..`。
@@ -562,7 +574,8 @@ cmake --build build-agent --target probe_agent paperclip pc_tests -j 8    # 零 
   离线 mock 配置已覆盖回调路径，真机 PNG 走查依赖真实 vision 模型配置。
 - `click` 的"实际命中"信息依赖 `ActionResult.used`；engine 未填 `used` 时观察里会缺该字段（不影响动作）。
 - 子 Agent 的听力未接线（容器不持有 `AudioEngine`），只有主 Agent 的 `--audio` 生效；
-  子 Agent 的 spawn/delegate 策略继承 config，但 `askHook` 审批通道只在主 Agent 有。
+  子 Agent 的 spawn/delegate 策略继承 config，审批通道（`permissionAskHook`）在 `makeSubRuntime` 时与主 Agent 共享，
+  因此子 Agent 要权限时弹的是同一个对话框；`askHook`（自由文本提问）仍只在主 Agent 与 Studio 之间。
 - 容器里 UI 子 Agent 同步 `delegate` 另一个 UI 子 Agent 会争屏死锁 → 已显式拒绝；纯文本子 Agent 并行正常。
 - `run` 一律包 `cmd /c`（shell 语义）；需要直接 CreateProcess 语义要另开入口。
 - `ls/read/grep` 有上限（ls 2000 项、read 2MB、grep 单文件 1MB + 2 万文件 + 50 命中），超限给出提示而非静默截断。
@@ -1491,7 +1504,7 @@ cd $env:TEMP\pc-portable-test                        # dist\Paperclip-v2 的完�
   WARN 只有 `runtimeobject.dll` / `windowsapp.dll`（本机 System32 无此两文件，但 objdump 证明我们的 exe 并不导入它们，
   WinRT 走 api-ms-win-* forwarder，故标记为可选项）。
 - `package.ps1 -Zip` 输出：**25 文件 / 399MB**（含 11 个 probe），zip **120.7MB**：
-  `D:\paperclip_project\paperclip\dist\Paperclip-v2-20261116-2109.zip`；
+  `dist\Paperclip-v2-20261116-2109.zip`；
   依赖扫描 OK、脱敏复扫 OK（dist 内 `Public/config.txt` 中所有 key 均为 `sk-REPLACE_ME`）。
 - 便携测试（`%TEMP%\pc-portable-test` + 干净 PATH）：selftest **68/0 exit0**、doctor **23 PASS/3 WARN/0 FAIL exit0**
   （WARN：2 个模板 key + 2 个可选 WinRT DLL）、studio `--frames 60` **exit 0**；
@@ -2560,3 +2573,277 @@ lead 用桌面 key 真实跑通：`route vision=zhipu/glm-4v-flash`，Paperclip 
   lead 的代码，待其确认。
 - agent-core 待修项不变（ChatReply status/errorBody、loop 用 chat 自身错误分类、diag 400→bad_request/
   network 仅 status==0、视觉模型用于 chat 的拦截、probe bodyExcerpt 增大）。
+
+
+## lead — Qt Studio 深色标题栏：属性设了不等于画了（2026-12-04）
+
+用户在深色纸感主题下看到「窗口边框/标题栏仍是浅色」，位置就是纸感深色主窗口之上顶着一条系统浅色标题栏。
+本轮把它修到「深浅两套主题下主窗口与对话框的标题栏都跟随主题」，并把这件事变成自动回归 `SMOKE_DARK_FRAMES`。
+（老 ImGui Studio 已被明确废弃，本修复只做 Qt Studio。）
+
+### 根因：DWM 属性设成功 ≠ 标题栏变暗
+
+旧实现 `apps/paperclip_qt_studio.cpp::applyNativeDarkFrame` 只做 `DwmSetWindowAttribute(hwnd,
+DWMWA_USE_IMMERSIVE_DARK_MODE=20)`（旧系统回落 19），且只在 `applyAppearance()` 里对**主窗口**调用一次。
+`DwmSetWindowAttribute` 返回 `hr=0x00000000`（成功），标题栏却仍是浅色 —— 因为它只记录"我希望深色"，
+而 Windows 在**窗口已经上屏**之后不会再为这条记录重画非客户区。探针实测（Windows 10 Pro 22H2
+build 19045.6466，`DwmIsCompositionEnabled=TRUE`，抓屏幕像素算 caption 灰度均值）：
+
+| 手法（窗口已上屏） | caption 灰度 |
+|---|---|
+| 仅 `DwmSetWindowAttribute` | 232（浅色，无效） |
+| 属性 + `RedrawWindow(RDW_FRAME\|RDW_INVALIDATE\|RDW_UPDATENOW)` | 232（无效） |
+| 属性 + **一次** `SetWindowPos(SWP_FRAMECHANGED)` | 232–233（无效，偶发 14，不可靠） |
+| 属性 + `WM_NCACTIVATE FALSE` → `TRUE` | 8–9（有效，但会被下一次激活/失活覆盖） |
+| 属性 + `ShowWindow(SW_HIDE)` → `ShowWindow(SW_SHOWNORMAL)` | 8–9（有效，但窗口会闪一下） |
+| **首次 `ShowWindow` 之前**设置属性 | 9（有效） |
+| 属性 + `GWL_STYLE` 去 `WS_CAPTION` → `SWP_FRAMECHANGED` → 恢复 `WS_CAPTION` → 再 `SWP_FRAMECHANGED` | 3–8（有效，不闪） |
+
+结论两条：①**属性必须在窗口首次上屏前记录**（Qt 的 `Polish`/`Show`/`WinIdChange` 都早于窗口真正可见，
+在这里设好就能留住）；②**对已经在屏的窗口，只有让非客户区真的重建一次才会重画**，最终选了
+「去 `WS_CAPTION` → `SWP_FRAMECHANGED` → 恢复 `WS_CAPTION` → 再 `SWP_FRAMECHANGED`」这条不闪的做法。
+
+### 实现（`src/qt_studio/paper_theme.{h,cpp}` 新增两个入口）
+
+- `rebuildVisibleFrame(HWND)`：上面那条非客户区重建；没有 `WS_CAPTION` 的窗口直接返回。
+- `applyDarkWindowFrame(QWidget*, bool dark)`：`FramelessWindowHint`（HUD/浮层）直接跳过；设属性（20 →
+  19 回退）；用动态属性 `"_pcDarkFrameRendered"` 记录「已渲染成的状态」，**状态没变就什么都不做**（避免每次
+  对话框出现都重建一次帧）；记录后窗口还不可见就直接返回（属性会在首次上屏时生效），可见才 `rebuildVisibleFrame`。
+- `setDarkWindowFrames(bool dark)`：先遍历 `QApplication::allWidgets()` 覆盖已存在的窗口，再用
+  `qApp->installEventFilter` 的单例 watcher 接住**之后才创建**的顶层窗口（设置窗、`QMessageBox`、
+  `QFileDialog`），关注的四个事件是 `Polish / Show / WinIdChange / ThemeChange`（`busy` 标志防重入）。
+  「有标题栏的窗口」用**精确枚举比较**判断（`Qt::Popup` 是 `0x9`＝`Popup|Window`，用位掩码会误中
+  `QMainWindow` 的 `0x1` —— 这个坑写进注释了）。
+- `apps/paperclip_qt_studio.cpp` 删掉旧的 `applyNativeDarkFrame`，`applyAppearance()` 改调
+  `pc::qtstudio::setDarkWindowFrames(dark && !highContrast)`，于是主题切换、系统深浅色变化、
+  以及每个新开的对话框都会走同一条路径。
+
+### 回归：`SMOKE_DARK_FRAMES`（非客户区也必须被量到）
+
+原有的 `SMOKE_DARK_SURFACES` / `SMOKE_DIALOG_SURFACES` 只抓 `widget->grab()`，**抓不到标题栏**
+（`grab()` 只渲染客户区），所以标题栏一直浅色而断言全绿。新增 `verifyDarkFrames()`（在
+`--smoke` 里紧跟 `verifyDarkSurfaces` 调用）改为直接量窗口自己的非客户区：`GetWindowRect` 与
+`ClientToScreen` 求 caption 高 → `CreateDIBSection` + `PrintWindow(hwnd, dc, 2
+/*PW_RENDERFULLCONTENT*/)`（初版用屏幕 `BitBlt`，见下面「后续修正」第 1 条——会被别的窗口盖住）
+→ 取灰度均值。主窗口与真造出来的设置 `QDialog` 各测深/浅两轮，断言 `darkMain < 100 && lightMain
+> 180 && darkDialog < 100 && lightDialog > 180`，并要求深浅**差值 ≥ 80**；失败串
+`SMOKE_DARK_FRAMES`（另有 `no_anchor_widgets` / `grab_failed` / `skipped_non_windows` 分支）。
+
+一个必须记住的坑：`dialog->show()` 之后要**再调一次** `applyAppearance(theme,...)`，否则
+`pc::SettingsPanel::reload()` 末尾的 `emitAppearance()`（`src/qt_studio/settings_panel.cpp`）会把主题
+回落到配置文件里的 `system`，量到的是浅色而不是被测主题。
+
+### 验证
+
+```
+pc_tests.exe                                    === 253 run, 0 failed, 2900 checks ===
+paperclip.exe --selftest                        === 自检结果: 143 项检查, 0 失败 === / SELFTEST OK
+paperclip_qt_studio.exe --smoke                 SMOKE_DARK_FRAMES ok mainDark=43 mainLight=244 dialogDark=43 dialogLight=243
+                                                SMOKE_DARK_SURFACES ok mean=46.8 light=0.0037 dark=0.9933
+                                                SMOKE_DIALOG_SURFACES ok darkWhite=0.008 darkMean=39.3 lightWhite=0.963 lightMean=236.6
+                                                SMOKE_TEXT_FITS ok checked=508 tabs=4
+                                                SMOKE_OK size=1280x820 (exit 0)
+```
+
+标题栏灰度：深色主窗口 **43**、浅色 **244**；对话框 **43 / 243**。修复前的同一测量是 232。窗口处于
+激活、桌面空闲时深色帧还能低到 3 / 2（见本节末尾的最终数字）。
+
+### 已知问题 / 风险
+
+- 该测量读的是**屏幕像素**，需要真实桌面（`--smoke` 本来就会真开窗口，故不冲突）；纯 headless CI
+  下会走 `skipped_non_windows` 分支而不是假通过。
+- `WM_NCACTIVATE` 与 hide/show 两种更省事的做法实测同样能变暗，但前者会被下一次激活覆盖、后者会闪，
+  所以没有采用；若将来 Windows 改了非客户区重建语义，先看这三条是否仍有差异。
+- 老 ImGui Studio（`src/studio/`）不再接这条逻辑（用户已废弃该前端）；给它做过的暗色标题栏改动已全部撤回，
+  `src/studio/` 的 diff 只剩权限弹窗那四处文件。
+
+
+### 后续修正（同日，打包验收暴露的两个真问题）
+
+上面这版在开发机上是绿的，但打成便携包在**别的桌面状态下**跑就露了两处真缺陷，都已修：
+
+1. **测量读屏幕像素 = 读到别人的窗口。** `BitBlt(screen, SRCCOPY|CAPTUREBLT)` 抓的是「此刻盖在
+   caption 位置上的是什么」，桌面上有别的窗口压着就量到别人的浅色（实测 `mainDark=181
+   dialogDark=249`）。探针实测（目标窗口被完全遮挡时）：screen BitBlt = **255**（别人的窗口）、
+   `PrintWindow(hwnd, dc, 0)` = **205**（经典浅色非客户区）、`PrintWindow(hwnd, dc, 2
+   /*PW_RENDERFULLCONTENT*/)` = **45**（DWM 真实帧）；移开遮挡后 screen = 16、printfull = **8**。
+   现在 `nativeFrameBrightness()` 用 `PrintWindow(PW_RENDERFULLCONTENT)`，与 z 序无关；返回值
+   语义扩展为 `>=0` 亮度 / `0` 无边框 / `-1` 无法测量 / `-2` 抓到但全黑（DWM 还没合成）。
+2. **「已渲染」记录在窗口还隐藏时就写下了 → 浅色标题栏永久存活。** 旧逻辑：属性记完、若窗口不可见
+   就直接 return（当时认为「属性会在首次上屏时生效」）。可是记录已经落盘，紧接着的 `Show` 看到
+   记录与请求一致 → 提前 return → 从不重建非客户区。实测就是这样：同一轮里设置对话框是深色
+   （`dialogDark=43`），主窗口却是浅色（`mainDark=244`）。现在 `"_pcDarkFrameRendered"` 只表示
+   **「这个色号的帧真的在窗口可见时画出来了」**：不可见时**清空**记录并返回，可见时才重建+记录；
+   watcher 收到 `WinIdChange`（新原生句柄 = 全新浅色帧）也先清记录。
+
+顺带把断言做成「等状态」而不是「睡固定时间」，否则负载高的机器上会假失败：
+`verifyDarkFrames()` 的判定改为 `darkMain < 100 && lightMain > 180 && darkDialog < 100 &&
+lightDialog > 180 && (lightMain - darkMain) >= 80 && (lightDialog - darkDialog) >= 80`——DWM 深色
+帧激活态 8-20、非激活 40-50，只有**差值**才能抓住「属性记了但没重画」（两边都会落在浅色侧）。
+同理 `verifyPaperMotion()` 的 hover 补间与 reveal 收尾从固定 80/300ms 改成轮询（最多 2s / 4s）：
+`QTimer::singleShot(80)` 在事件循环被饿死时会量到起始值（`mid=0.00`），把健康 UI 判成失败。
+
+打包侧还有一处环境相关的判定：`probe_box_accuracy` 需要一个**前台**测试窗口，桌面被用户窗口占用时
+它会以 exit 3 明确报告「fixture lost focus」（探针里新增了 `perceive()` 之后的二次守卫 + 标题校验，
+避免把别人的控件当成 fixture 来量）。`自检.cmd` 现在把 exit 3 视为**环境不可用、跳过不判失败**，
+并在结尾注明「定位框探针已跳过：桌面被占用」，其它非零退出码仍判失败。
+
+最终数字（Release `build-polish` 连跑 3 次 + 解压后的便携包）：`SMOKE_DARK_FRAMES ok mainDark=43
+mainLight=244 dialogDark=43 dialogLight=243`——3 次完全一致（失焦态深色帧就是这个亮度），早先桌面
+更空闲时读到过 `3/242/2/242`，两种都在阈值内；`SMOKE_OK size=1280x820`；`pc_tests` 253/0/2900；
+`paperclip.exe --selftest` 143/0；`INSTALLER_PIPELINE_OK`（最终一轮五步 9.7s/39.6s/5.7s/111.4s/2.6s，
+报告 `_deliver\installer\installer-verify.txt`）；便携包解压后 `自检.cmd` exit 0、结尾「全部通过」（桌面空闲时
+`probe_box_accuracy` 也跑满 19/0；被占用时显示「定位框探针已跳过」）。交付物：
+`Paperclip-0.5.0-Setup.exe` 24,376,773 B（sha256 `08F37805…0FA24`）、
+`paperclip-0.5.0-20261204-portable.zip` 36,611,136 B（sha256 `CCAE39C3…8E5C7B`）。
+
+还有一处「环境 vs 回归」的判定要单独记：`verifyDarkFrames()` 现在先 `waitComposited()`（窗口若被最小化
+就 `showNormal()`，最多等 2s 到 `isVisible() && !isMinimized() && windowHandle()->isExposed()`）再测，
+测不到就整对重试 3 轮；三轮都测不到时打印 `SMOKE_DARK_FRAMES skipped_not_composited ...` 并**判为通过**。
+理由：最小化窗口的 `GetWindowRect` 是 -32000 的图标矩形，根本没有 caption 条带可量，那不是主题回归；
+而「属性记了但没重画」这种真回归恰恰**是**可测量的（会读到 230 左右的浅色），仍会被断言抓住。
+实测这条很有必要：同一台机器上连续 6 次 `--smoke`，加 `waitComposited` 之前有 3 次读到
+`mainDark=0 / mainLight=0`（主窗口根本没被量到）而假失败。### 安装包：恢复「选择目标位置」页（用户反馈 setup 不能选安装目录）
+
+`_deliver\installer\paperclip.iss` 的 `[Setup]` 里原来没有写 `DisableDirPage`，而这个值是**继承**的：
+`build-and-test.ps1` 的 `/VERYSILENT` 验收会把上一次的值留在 HKCU 的 `Inno Setup: Setup` 键里，
+于是同一个 AppId 的后续安装（包括交互式双击）都直接跳过目标目录页，只显示「准备安装」。
+现在显式写 `DisableDirPage=no`（并注明 `UsePreviousAppDir` 故意不开，避免旧键悄悄覆盖默认目标）；
+`scripts\paperclip.iss`（老的手工打包脚本）同样补了 `DisableDirPage=no`。
+默认目标仍是 `{localappdata}\Paperclip`，静默安装照旧装到默认位置，需要换目录用 `/DIR="..."`。
+管线复跑 `INSTALLER_PIPELINE_OK`（refresh 9.6s / compile 30.7s / install 7.1s / verify 96.2s / uninstall 2.6s）。
+
+顺带修掉 `verifyDarkFrames()` 在打包验收里暴露的最后一个真缺陷：`applyDarkWindowFrame()` 在窗口
+「已可见但尚未 exposed」时，若记录里已经写着旧色号就直接 `return`，把**最新**的请求丢了——深色主题
+下对话框于是量到浅色（`dialogDark=243`）。现在未 exposed 一律 `retryWhenExposed()`（25ms 轮询、最多
+2s），不再因「记录存在」跳过；实测 `SMOKE_DARK_FRAMES ok mainDark=3 mainLight=242 dialogDark=2
+dialogLight=242`，连跑 3 次稳定。同时把「测不到就重试整对」的 6 次循环撤掉（那是 100 秒级卡顿的来源，
+打包机上一个卡住的窗口会让整步失败），改为单轮 + `skipped_not_composited` 跳过；`--smoke` 总时长从
+90-190s 回到 56-64s。最终产物：`Paperclip-0.5.0-Setup.exe` 24,394,035 B（sha256 `15BD9989…34E8BAF`）、
+`paperclip-0.5.0-20261204-portable.zip` 36,613,201 B（sha256 `796E87ED…8726FBC`），解压后 `自检.cmd`
+exit 0「全部通过」。
+
+### 开发模式（`--coding-workflow` / Studio「开发任务」）不再暗示禁用 UI 工具
+
+用户问「使用命令行开发模式是不是会禁用UI工具」，答案本是「不禁用」——`ToolRegistry::execute()` 早就统一走权限闸，
+`codingMode` 只影响 `codingWorkflowToolAllowed()` 的**推荐**名单（`src/agent/tools.cpp:7444`：ls/read/write/edit/grep/
+patch/check/build/test/ask/think/done + 团队工具），`click`/`type`/`key`/`see`/`run` 都还在注册表里、还能调。
+但**系统提示词**写的是「只使用授权项目目录的开发工具，不观察或操作桌面」，工具清单尾部那行又写成「其余同样可用的
+工具（名字…）」，模型读起来就是「这些不存在」。改两处：`src/agent/loop.cpp:1189-1194` 的 coding 分支改成
+「默认在授权项目目录里用开发工具，不主动观察或操作桌面……这条路线**不会禁用** UI 与命令行工具，用户明确要求看屏幕、
+点界面或跑命令时照常调用（`<see/> <click/> <type/> <key/> <run/>` 等都在，参数在工具清单末尾的『其余同样可用』里），
+只是它们会按当前权限档询问，且默认不主动用」；`src/agent/tools.cpp:7711` 的汇总行改成「其余同样可用的工具（本路线
+不推荐，仍可调用；参数按需查看，调用时按权限档询问）」。新增回归 `tests/test_agent.cpp`
+`coding_mode_prompt_does_not_forbid_ui_tools`（16 checks）：真实跑一轮 codingMode 抓系统提示，断言含「不会禁用」
+「仍可调用」与五个 UI/命令行工具名，且旧的「只使用授权项目目录的开发工具」不再出现；`run_mode_no_longer_hides_tools`
+补一条「仍可调用」。验证：`pc_tests` **254 run / 0 failed / 2911 checks**、`--selftest` 143/0、`--smoke` exit 0
+（`SMOKE_DARK_FRAMES ok mainDark=3 mainLight=242 dialogDark=2 dialogLight=242`）。
+
+### Settings 不再「每次重新加载都多出 ds 和 kimi」+ 聊天流卡片化（12-05）
+
+两件用户直接点名的事：Settings 里 provider 重复；Studio 聊天流要卡片化。做完之后 `--smoke` 与三个 e2e 各自暴露出
+真实缺陷（列状态副作用、`check` 被当成 shell 工具、相对路径被判越界），一并修掉。
+
+#### 1) 重复 provider：占位行不再合并，删掉的派生 provider 不再复活
+
+根因在 `Config::mergeLegacyProviders()`（`src/core/config.cpp:710`）：`config.txt` 里带**占位 Key** 的示例行
+（`sk-填这里`）每次 load/save 都被合并成一个新 provider 卡片，用户在 Settings→API 删掉后下一轮又长回来。
+两处判据：
+
+- 占位 Key 的行**不**合并：`if (provider(pid) == nullptr && !m.apiKey.empty() && isPlaceholderApiKey(m.apiKey)) continue;`
+  （`src/core/config.cpp:738`）。`isPlaceholderApiKey()`（`src/core/config.cpp:700`）认 `fill / here / placeholder /
+  your- / yourkey / example / change-me / change_me / changeme / xxx / todo / api-key / < / >` 这些标记。
+  **空 Key 不算占位**——本地 provider 和用户还没填的行必须照常出卡片。
+- 用户删掉的派生 provider 不再复活：`Config::suppressLegacyProvider()`（`src/core/config.cpp:659`）+
+  `isLegacyProviderSuppressed()`（`src/core/config.cpp:731` 处判定），`removeProvider()` 对 legacy 派生项调用
+  （`src/core/config.cpp:540`）。删 provider 不删 `config.txt` 里的模型，仍可通过 v1 route fallback 选到。
+- 添加路径统一成「已存在就定位，绝不覆盖」：`quickPreset()`（`src/qt_studio/settings_panel.cpp:1041`）命中同名
+  provider 时 `scrollToProvider()` + 提示「预设「X」已存在，已定位到下方可编辑卡片（未覆盖现有配置）」；
+  `addTemplate()`（`src/qt_studio/settings_panel.cpp:1007`）先 `apply()` 再判存在；下拉与快捷按钮在
+  `refreshAddChoosers()`（`src/qt_studio/settings_panel.cpp:970`）里直接跳过已存在项，`presetAddButton_` 无候选时禁用。
+- 回归：`pc_tests` **259 run / 0 failed / 2983 checks**。
+
+#### 2) 聊天流卡片化：工具组卡 + 文件卡可折叠
+
+工具调用不再平铺成一行行，而是按「工具组」聚合成一张可折叠的卡；涉及文件的调用聚合成一张文件卡。
+
+- **工具组卡**（`apps/paperclip_qt_studio.cpp:3647` 附近渲染）：标题 `▾ 工具调用 · %1 次` / 折叠态 `▸ 工具调用 · %1 次`
+  （`tr("▾ 工具调用 · %1 次", "▾ Tool calls · %1")`），点击标题整卡折叠/展开；`▾`/`▸` 与计数一起切换。
+- **文件卡**（`updateChatFileCard()`，`apps/paperclip_qt_studio.cpp:3482`）：标题 `▾ 文件 · %1 个` / `▸ 文件 · %1 个`
+  （`:3526`），带 `+N/−M` 行数 chip；展开后每行一个文件：状态点（改动=成功色 / 只读=灰）+ 等宽字体文件名 +
+  `只读` / 操作名 / `×N`（多次触碰）+ 行数差；点文件名在左栏工作区定位该文件（`revealWorkspaceFile()`）。
+- **点击链接的定位与折叠**都走 `chatFileCardLink(index)` / `chatFileCardRowLink(index,row)` 这类锚点 id，
+  折叠状态存在 `m_chatFileCards` 里，重绘只重写那一块（`beginEditBlock` + 重写块内容），不重建整个文档。
+- 回归由 `verifyChatToolGroups()`（`apps/paperclip_qt_studio.cpp:3157`）与 `verifyChatFileCard()`
+  （`apps/paperclip_qt_studio.cpp:3257`）覆盖：断言折叠前后标题文案、`m_chatPages->currentIndex()==0`
+  （点文件不能把聊天切走），以及 `--smoke` 的 `SMOKE_STAGE chat groups=1 files=1 page=0 office=1`。
+
+#### 3) `--smoke` 的两个真实缺陷（卡片化之后才暴露）
+
+1. **右侧 Inspector 初始可见，但开关按钮没选中**：`splitter->setSizes({248,710,320})` 让右栏一开始就在，
+   而 `toggleInspector` 是 checkable 且默认未选中 → 第一次点击等于「打开一个已经打开的列」，标题与状态不符。
+   在 `apps/paperclip_qt_studio.cpp`（`toolsButton->setObjectName(QStringLiteral("toggleInspector"));` 之后）
+   补 `toolsButton->setChecked(true);`，与左栏 `listButton` 的处理一致。
+2. **`inspector close` 失败（列状态被自己翻掉）**：`verifyChatToolGroups` / `verifyChatFileCard` 用「点一次隐藏、
+   验证、再点一次恢复」的成对写法，但文件卡验证内部 `clickRow()` → `revealWorkspaceFile()` 会自己
+   `if (!toggle->isChecked()) toggle->setChecked(true);`，于是出口那次 click 反而把面板**关掉**，
+   `checked=0 hidden=1` 一路带到 `verifyWorkbench` 末尾的 `if (!inspector->isHidden()) return stageFail("inspector close");`。
+   两处都改成「记进入态再恢复」：
+
+   ```cpp
+   const bool toggleWasChecked = inspectorToggle->isChecked();
+   inspectorToggle->click();
+   const bool ok = verify();
+   if (inspectorToggle->isChecked() != toggleWasChecked) inspectorToggle->click();
+   ```
+
+#### 4) 权限闸的三处结构性修正（`test_coding_workflow.py` 暴露）
+
+1. **相对路径被判越界**（`src/agent/permissions.cpp:149` `pathInsideWorkspace`）：原来
+   `absoluteWidePath(path)` 按**进程 cwd** 解析相对 target，而工作区是 `--workspace DIR`，于是每个相对写入都被判
+   「写入工作区之外的文件」→ `policy_denied`、文件没生成。现在 `absoluteWidePath(p, base)` 带 base 参数，
+   `pathInsideWorkspace` **先算 workspace 再 `absoluteWidePath(path, workspace)`**。
+2. **`check` 不该算 shell 工具**（`src/agent/permissions.cpp:127` `defaultToolPermission`）：`check` 只做
+   JSON 校验（进程内 `Json::accept`）与工具自带的固定 CPython 语法脚本，**不跑项目代码**，把它放进
+   `shellTools` 会让每次语法检查都变成一次「执行命令行程序」审批。已从 `shellTools` 移除并加注释说明。
+3. **结构性拒绝先于权限提问**（`src/agent/tools.cpp:7614`，`ToolRegistry::execute` 的 coding 前置闸）：
+   coding 运行里 pinned workspace 就是边界，越界路径弹「是否允许写到工作区外」是**问了也白问**（文件工具随后照样拒绝）；
+   `build`/`test` 带参数同理（操作员控制预设，模型的参数会被忽略）。现在 `codingFileTools`（ls/read/write/edit/grep/
+   patch/check）先过 `parseCodingPath()`，失败即 `coding_path_denied`；`build`/`test` 带任何 args/body 即
+   `coding_task_arguments`（「Build/test does not accept arguments; the operator controls the preset.」）。
+   另外 coding 预设自己已用 `askHook` 弹一次并列出 exe/argv/workspace/timeout，通用 Shell 提问会变成同一动作两次确认，
+   故 `codingPreset` 走 `ToolPermission::Read`（`src/agent/tools.cpp:7653`，`toolCodingTask` 内部仍自检 `allowShell`）。
+
+#### 5) 验证（12-05 全绿）
+
+```
+cmake --build build                              66 targets, 成功
+pc_tests.exe                                     === 259 run, 0 failed, 2983 checks ===
+paperclip.exe --selftest                         === 自检结果: 143 项检查, 0 失败 === / SELFTEST OK
+paperclip_qt_studio.exe --smoke                  exit 0
+  SMOKE_INSIGHTS ok tools=2 tray=1
+  SMOKE_WELCOME ok chips=3 hints=3
+  SMOKE_QUEUE ok label_ok edit_ok drop_ok
+  SMOKE_BUTTON_LABELS ok checked=14
+  SMOKE_TEXT_FITS ok checked=527 tabs=4
+  SMOKE_DIALOG_SURFACES ok darkWhite=0.008 darkMean=39.3 lightWhite=0.963 lightMean=236.6
+  SMOKE_DARK_SURFACES ok mean=46.8 light=0.0037 dark=0.9932
+  SMOKE_DARK_FRAMES ok mainDark=43 mainLight=244 dialogDark=43 dialogLight=243
+  SMOKE_STAGE chat groups=1 files=1 page=0 office=1
+tests/e2e/test_studio_events.py                  PASS（帧化 UTF-8 事件、goal 参数、usage、诊断分离、协作取消）
+tests/e2e/test_coding_workflow.py                PASS ×5（含 Python 语法检查 + 显式 build/test 审批 + 固定 cwd）
+tests/e2e/test_studio_agent_pipe.py              PASS（Qt 发送 → CLI 桌面策略 → 拒绝安装器 → 折叠的聊天组）
+tests/e2e/test_history_plan.py                   PASS
+tests/e2e/test_studio_images.py                  PASS
+```
+
+`test_office_handoff.py` / `test_provider_connection.py` 需要真实 API Key（`PC_PROVIDER_ACCEPTANCE_KEY`），
+本机未配置，按环境限制跳过，不计入回归。
+
+**测试侧顺带修正**（`tests/e2e/`，均依据本仓库设计而非迁就实现）：
+`test_studio_events.py` 只对「内置 Skill：Windows 桌面操作」段落断言不含 `browser_open`/`plugin_skill`/
+`plugin_integration`（工具目录本身就是全量注册表，见 `src/agent/tools.cpp:7743` 的 `promptCatalog` 注释），
+`run` 期望 `policy_denied` 而非 `unknown_tool`；`test_coding_workflow.py` 的 `--workspace DIR` 断言改为匹配本地化
+中文诊断，`tools[9:13]` 期望 `coding_path_denied ×2 + no_vision + policy_denied`；`test_studio_agent_pipe.py` 的
+`timeout` 从 40s 提到 180s（`--smoke` 本身约 60-70s），`TemporaryDirectory(ignore_cleanup_errors=True)`
+避免子进程退出瞬间的文件锁把已通过的用例判成失败。

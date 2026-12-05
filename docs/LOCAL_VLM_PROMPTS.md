@@ -146,8 +146,8 @@
 
 ```powershell
 # 强模型（当前主用）：Qwen2.5-VL-3B-Instruct（中文 UI/OCR/游戏画面）
-.\llama-server.exe -m D:\paperclip_project\local_ai\models\Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf `
-    --mmproj D:\paperclip_project\local_ai\models\mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf `
+.\llama-server.exe -m <仓库>\local_ai\models\Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf `
+    --mmproj <仓库>\local_ai\models\mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf `
     --host 127.0.0.1 --port 8081 -c 4096 -t 8 --temp 0.2
 
 # 弱模型（旧，英文单词级，评测对照用）：SmolVLM2-2.2B-Instruct

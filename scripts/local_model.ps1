@@ -1,4 +1,4 @@
-﻿# Paperclip 本地模型管理器（llama.cpp / CPU 推理 / 全离线）
+# Paperclip 本地模型管理器（llama.cpp / CPU 推理 / 全离线）
 #
 # 为什么需要它：用户要求"模型全部本地化、性能要求低"。本脚本负责
 #   1) setup  : 下载 llama.cpp 源码 → cmake/Ninja 编译 llama-server → 复制到 local_ai\bin
@@ -72,12 +72,13 @@ $script:RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyComman
 if (-not $script:RepoRoot) { $script:RepoRoot = (Get-Location).Path }
 $script:ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 # LocalAiDir：便携包 = <dist>\local_ai（脚本在 <dist>\scripts\ 下）；开发机 = <repo>\..\local_ai。
-# 两者都满足 "$PSScriptRoot\..\local_ai"，所以默认优先相对路径；都不存在时回退旧开发路径再回退相对路径。
+# 两者都满足 "$PSScriptRoot\..\local_ai"，所以默认优先相对路径；环境变量
+# PAPERCLIP_LOCAL_AI_DIR 可显式指定别的目录。
 $script:RelLocalAi = [System.IO.Path]::GetFullPath((Join-Path $script:ScriptDir '..\local_ai'))
 if (-not $LocalAiDir) {
-    $devLocalAi = 'D:\paperclip_project\local_ai'
-    if (Test-Path (Join-Path $script:RelLocalAi 'bin')) { $LocalAiDir = $script:RelLocalAi }
-    elseif (Test-Path (Join-Path $devLocalAi 'bin')) { $LocalAiDir = $devLocalAi }
+    $envLocalAi = $env:PAPERCLIP_LOCAL_AI_DIR
+    if ($envLocalAi -and (Test-Path (Join-Path $envLocalAi 'bin'))) { $LocalAiDir = $envLocalAi }
+    elseif (Test-Path (Join-Path $script:RelLocalAi 'bin')) { $LocalAiDir = $script:RelLocalAi }
     else { $LocalAiDir = $script:RelLocalAi }
 }
 # 内置包判定：local_ai 就在脚本旁边（便携包）→ 模型算“已内置”，无需下载。

@@ -78,7 +78,8 @@ PluginManager 解析顺序：`plugin.json` → `tools/*.json` / `agents/*.json` 
 6. 可选参数建议：要么给非空 `default`，要么让脚本容忍空字符串（`cmd` 下空串可以传，
    但 `-` 单独一个参数会被 PowerShell `-File` 解析报错，别用 `-` 当哨兵）。
 7. 权限：插件 `allow_shell=false` 或运行策略 `allowShell=false` 时工具被拒绝；
-   `--dry-run` 只打印将要执行的命令。
+   插件工具同样走四档权限（`plugin_integration` 属命令行类，`plugin_skill` 属只读类），
+   档位不足时会先请求授权而不是直接失败；`--dry-run` 只打印将要执行的命令。
 
 通用工具（PluginManager 自动注册，所有插件可用）：
 - `<plugin_skill plugin="download" path="skills/download.md"/>`：读技能全文；不传 path 列出技能。
@@ -190,6 +191,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\plugins\vscode\integration
 ## 9. 安全与权限
 
 - 插件默认 `allow_shell=true, allow_file_write=false`；高风险动作（删文件/执行下载物）应走 `run` + 人工确认。
+  插件工具类别由 `defaultToolPermission` 判定，因此它们和内置工具共用同一套四档授权与同一个授权对话框。
 - openhacker 必须"授权先行"：没有 `authorization.txt` 或目标不在列表 → `scope_check` 拒绝，**不得绕过**。
 - download 只下载不执行；不要自动运行下载来的 exe/脚本。
 - vscode 只读/打开文件，不改源码。

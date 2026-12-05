@@ -19,7 +19,7 @@
 ```markdown
 ## 下载整理报告
 - 时间：2026-11-17 22:00
-- 目录：D:\paperclip_project\paperclip\UserData\downloads
+- 目录：<仓库>\UserData\downloads
 - 文件数：2，总大小：12.4 MB
 
 | 文件 | 类型 | 大小 | SHA256（前 16 位） | 状态 |

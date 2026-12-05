@@ -188,6 +188,50 @@ PC_TEST(resolver, rank_exact_button_first) {
     PC_CHECK(cs[0].boosts.size() == 10);
 }
 
+PC_TEST(resolver, exact_desktop_action_rejects_decoys_and_duplicates) {
+    Resolver resolver;
+    Snapshot s;
+    GroundOptions options;
+    options.exactUiaAction = true;
+    options.maxResults = 1;
+    const std::string label = "Example, app, open options";
+    s.elements.push_back(makeElement(0, ElementSource::Uia, Role::ListItem,
+        "ExampleSetup.exe, app, open options", 10, 10, 120, 30));
+    s.elements.back().helpText = label;
+    s.elements.push_back(makeElement(1, ElementSource::Ocr, Role::ListItem, label, 10, 44, 120, 30));
+    PC_CHECK(!resolver.ground(s, label, options).found);
+    s.elements.push_back(makeElement(2, ElementSource::Uia, Role::ListItem, label, 10, 80, 120, 30));
+    auto ground = resolver.ground(s, label, options);
+    PC_CHECK(ground.found);
+    PC_CHECK(ground.best.element.id == 2);
+    s.elements.push_back(makeElement(3, ElementSource::Uia, Role::ListItem, label, 10, 120, 120, 30));
+    ground = resolver.ground(s, label, options);
+    PC_CHECK(!ground.found);
+    PC_CHECK(ground.candidates.size() == 2);
+    s.elements.back().offscreen = true;
+    PC_CHECK(resolver.ground(s, label, options).found);
+}
+
+PC_TEST(resolver, exact_desktop_edit_without_invoke) {
+    Resolver resolver;
+    Snapshot s;
+    GroundOptions options;
+    options.exactUiaAction = true;
+    options.roleHint = Role::Edit;
+    s.elements.push_back(makeElement(0, ElementSource::Uia, Role::Edit, "搜索", 10, 10, 120, 30));
+    s.elements.back().caps = CapSetValue;
+    PC_CHECK(!s.elements.back().clickable());
+    s.elements.push_back(makeElement(1, ElementSource::Uia, Role::Button, "搜索", 10, 50, 120, 30));
+    auto hit = resolver.ground(s, "搜索", options);
+    PC_CHECK(hit.found);
+    PC_CHECK(hit.best.element.id == 0);
+    options.roleHint = Role::Unknown;
+    PC_CHECK(!resolver.ground(s, "搜索", options).found);
+    options.roleHint = Role::Edit;
+    s.elements.front().enabled = false;
+    PC_CHECK(!resolver.ground(s, "搜索", options).found);
+}
+
 PC_TEST(resolver, rank_role_inference_edit) {
     Resolver r;
     Snapshot s = makeSnapshot();
@@ -209,6 +253,67 @@ PC_TEST(resolver, rank_want_text_input) {
     auto cs = r.rank(s, "用户名", opt);
     PC_CHECK(!cs.empty());
     PC_CHECK(cs[0].element.role == Role::Edit);
+}
+
+PC_TEST(resolver, rank_label_of_filled_edit) {
+    // A classic Win32 EDIT keeps its caption in the neighbouring STATIC and, once it has any
+    // text, no longer matches the label itself. The label used to outrank the field, so the
+    // click landed on the label and the keystrokes went to whatever held focus.
+    Resolver r;
+    Snapshot s = makeEmptySnapshot(500, 300);
+    s.elements.push_back(makeElement(0, ElementSource::Uia, Role::Text, "用户名", 20, 60, 80, 22));
+    auto edit = makeElement(1, ElementSource::Uia, Role::Edit, "", 118, 60, 320, 28);
+    edit.value = "alice";
+    edit.helpText = "用户名";
+    edit.caps = CapSetValue;
+    s.elements.push_back(edit);
+    GroundOptions opt;
+    opt.wantTextInput = true;
+    auto cs = r.rank(s, "用户名", opt);
+    PC_CHECK(!cs.empty());
+    PC_CHECK(cs[0].element.id == 1);
+    auto ground = r.ground(s, "用户名", opt);
+    PC_CHECK(ground.found);
+    PC_CHECK(ground.best.element.id == 1);
+}
+
+PC_TEST(resolver, rank_wide_edit_beats_label) {
+    // Same pairing, but the field is very wide (aspect >= 5): it must still win.
+    Resolver r;
+    Snapshot s = makeEmptySnapshot(900, 400);
+    s.elements.push_back(makeElement(0, ElementSource::Uia, Role::Text, "密码", 24, 104, 80, 22));
+    auto edit = makeElement(1, ElementSource::Uia, Role::Edit, "", 118, 102, 700, 28);
+    edit.helpText = "密码";
+    edit.caps = CapSetValue;
+    s.elements.push_back(edit);
+    GroundOptions opt;
+    opt.wantTextInput = true;
+    auto cs = r.rank(s, "密码", opt);
+    PC_CHECK(!cs.empty());
+    PC_CHECK(cs[0].element.id == 1);
+}
+
+
+PC_TEST(resolver, skips_disabled_and_offscreen) {
+    // A greyed-out twin and an off-screen twin must never out-rank the one that can be clicked.
+    Resolver r;
+    Snapshot s = makeEmptySnapshot(900, 400);
+    auto disabled = makeElement(0, ElementSource::Uia, Role::Button, "保存", 118, 152, 110, 36);
+    disabled.enabled = false;
+    disabled.caps = CapInvoke;
+    s.elements.push_back(disabled);
+    auto offscreen = makeElement(1, ElementSource::Uia, Role::Button, "保存", -1400, 152, 110, 36);
+    offscreen.offscreen = true;
+    offscreen.caps = CapInvoke;
+    s.elements.push_back(offscreen);
+    auto live = makeElement(2, ElementSource::Uia, Role::Button, "保存", 358, 152, 110, 36);
+    live.caps = CapInvoke;
+    s.elements.push_back(live);
+    GroundOptions opt;
+    auto cs = r.rank(s, "保存", opt);
+    PC_CHECK(!cs.empty());
+    PC_CHECK(cs[0].element.id == 2);
+    for (const auto& c : cs) PC_CHECK(c.element.id != 0 && c.element.id != 1);
 }
 
 PC_TEST(resolver, rank_ocr_candidates) {
@@ -374,6 +479,48 @@ PC_TEST(verifier, no_change) {
     PC_CHECK(r.status == VerifyStatus::NoChange);
     PC_CHECK(!r.ok());
     PC_CHECK(r.changedRegions.empty());
+}
+
+PC_TEST(verifier, window_title_change_named) {
+    // Live trial regression: a click that only bumped the window title (counter in the
+    // caption) was reported as "像素 0.00%，0 个变化区域，窗口变化（无明确预期）", which
+    // reads as a contradiction and sent the model into a re-verification loop.
+    Verifier v;
+    Snapshot before = makeEmptySnapshot();
+    Snapshot after = before;
+    before.foregroundTitle = "Paperclip UITarget - events: 9";
+    before.foregroundProcess = "paperclip_uitarget.exe";
+    after.foregroundTitle = "Paperclip UITarget - events: 12";
+    after.foregroundProcess = "paperclip_uitarget.exe";
+    VerifyResult r = v.verify(before, after, ActionExpectation{});
+    PC_CHECK(r.status == VerifyStatus::Changed);
+    PC_CHECK(r.summary.find("窗口标题") != std::string::npos);
+    PC_CHECK(r.summary.find("events: 12") != std::string::npos);
+    PC_CHECK(r.summary.find("像素无变化") != std::string::npos);
+}
+
+PC_TEST(verifier, password_value_not_compared) {
+    // Live trial 3: the agent filled 密码 correctly, read back "" from the masked edit
+    // and typed it again. A password element must never be judged by its value.
+    Verifier v;
+    Snapshot before = makeEditSnapshot("");
+    Snapshot after = makeEditSnapshot("");
+    before.elements[0].password = true;
+    after.elements[0].password = true;
+    ActionExpectation exp;
+    exp.targetElementId = 0;
+    exp.expectValueChange = true;
+    exp.expectAnyChange = false;
+    VerifyResult r = v.verify(before, after, exp);
+    PC_CHECK(r.status == VerifyStatus::Success);
+    PC_CHECK(r.summary.find("密码框") != std::string::npos);
+    PC_CHECK(r.summary.find("value '") == std::string::npos);
+
+    Snapshot shiftedBefore = makeEditSnapshot("abc");
+    Snapshot shiftedAfter = makeEditSnapshot("xyz");
+    shiftedBefore.elements[0].password = true;
+    shiftedAfter.elements[0].password = true;
+    PC_CHECK(!Verifier::elementChanged(shiftedBefore.elements[0], shiftedAfter.elements[0]));
 }
 
 PC_TEST(verifier, element_value_success) {

@@ -4,6 +4,7 @@
 // accessible names, plus programmatic invocation that needs no coordinates.
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,7 +25,11 @@ struct UiaOptions {
     // "foreground" target instead of the real GetForegroundWindow(). Tools that
     // are themselves on screen (Studio) use this to look *through* themselves.
     void* targetHwnd = nullptr;
+    bool bypassSnapshotCache = false;
 };
+
+// Live hit-test result. Only Target and Descendant prove a point for dispatch.
+enum class UiaPointMatch { Target, Descendant, Mismatch, Unavailable };
 
 // Snapshot-oriented wrapper: refresh() re-reads the tree, all queries are local.
 class UiaModel {
@@ -50,8 +55,25 @@ public:
     // Strict live identity check; no snapshot/geometric fallback.
     bool matchesPoint(int elementId, const PointI& screenPoint) const;
 
+    // Up to six screen points: provider point, center, and inset fallbacks.
+    // Every candidate needs live hit verification before input.
+    std::vector<PointI> candidatePoints(int elementId) const;
+    // The id is from this model's current snapshot. Prove the hit is the live
+    // target or a raw UIA descendant, within the specified native root and PID.
+    UiaPointMatch classifyPoint(int elementId, const PointI& screenPoint, void* rootHwnd,
+                                unsigned long processId) const;
+
+    // Read one native child button directly, never the foreground tree or an
+    // ancestor of the supplied child. The point is in physical screen pixels.
+    bool readNativeButton(void* childHwnd, unsigned long processId, std::string& name,
+                          PointI& screenPoint);
+
     // ---- pattern actions (return false when unsupported) ----
     bool invoke(int elementId);
+    // Invoke one live, named list item in the still-foreground root. No fallback.
+    bool invokeScopedListItem(int elementId, void* rootHwnd, unsigned long processId,
+                              const std::string& name, const std::string& className,
+                              const std::function<bool()>& allowDispatch);
     bool setValue(int elementId, const std::string& utf8);
     bool getValue(int elementId, std::string& out) const;
     bool toggle(int elementId, bool* outState = nullptr);

@@ -113,6 +113,16 @@ std::string BstrToUtf8(BSTR b) {
 UIA_HWND ToUiaHwnd(HWND h) { return (UIA_HWND)(INT_PTR)h; }
 HWND FromUiaHwnd(UIA_HWND h) { return (HWND)(INT_PTR)h; }
 
+// The *active* window can be a child control (SetActiveWindow on a button). Every
+// "which window are we looking at" answer must start from the top-level ancestor,
+// otherwise the snapshot describes the clicked button instead of its dialog.
+HWND RootOf(HWND h) {
+    if (!h) return nullptr;
+    HWND root = GetAncestor(h, GA_ROOT);
+    return root ? root : h;
+}
+HWND ForegroundRoot() { return RootOf(GetForegroundWindow()); }
+
 bool HasPattern(IUIAutomationElement* el, PATTERNID id, REFIID iid) {
     if (!el) return false;
     void* p = nullptr;
@@ -225,6 +235,25 @@ bool IsProbeRole(Role r) {
 // (AutomationId / ClassName / focus) - windows included so the top-level window
 // still reports its HWND-relevant metadata.
 bool WantsFullProps(Role r) { return r == Role::Window || r == Role::Dialog || IsProbeRole(r); }
+
+// UIA_IsPasswordPropertyId is a text-control property: only elements that can carry
+// editable text ever return true for it. Querying it for every button/list item is
+// one wasted cross-process round-trip each - measured ~0.23 ms per call on a 400-node
+// Chromium window (tests/probes/probe_uia_cost.cpp), i.e. several percent of the whole
+// refresh. Unknown/Pane are included so a provider that reports a password box with an
+// unexpected control type keeps the flag (the verifier relies on it to avoid comparing
+// masked values).
+bool RoleMayBePassword(Role r) {
+    switch (r) {
+        case Role::Edit:
+        case Role::ComboBox:
+        case Role::Document:
+        case Role::Text:
+        case Role::Pane:
+        case Role::Unknown: return true;
+        default: return false;
+    }
+}
 
 void RefineCaps(IUIAutomationElement* el, Element& e) {
     if (!el) return;
@@ -642,7 +671,7 @@ bool UiaModel::initialize() {
     {
         IUIAutomationElement* root = nullptr;
         if (SUCCEEDED(uia->GetRootElement(&root)) && root) root->Release();
-        HWND fg = GetForegroundWindow();
+        HWND fg = ForegroundRoot();
         if (fg) {
             IUIAutomationElement* el = nullptr;
             if (SUCCEEDED(uia->ElementFromHandle(ToUiaHwnd(fg), &el)) && el) {
@@ -706,17 +735,18 @@ int UiaModel::refresh(const UiaOptions& options) {
     if (!impl_->uia) return 0;
 
     const bool foregroundPath = options.foregroundOnly || !options.fullDesktop;
-    HWND fg = foregroundPath ? GetForegroundWindow() : nullptr;
+    HWND fg = foregroundPath ? ForegroundRoot() : nullptr;
     // Callers that are themselves on screen (Studio) can look through themselves
     // by naming an explicit target window.
-    if (foregroundPath && options.targetHwnd && IsWindow((HWND)options.targetHwnd))
-        fg = (HWND)options.targetHwnd;
+    const bool explicitTarget = foregroundPath && options.targetHwnd;
+    if (explicitTarget) fg = static_cast<HWND>(options.targetHwnd);
 
     // ---- incremental cache: same foreground window & still fresh -> reuse ----
     // Studio polls every 100-200 ms; walking the same tree again is pure waste
     // (and for Chromium/Electron/game windows it is the expensive part).
     // The cached COM element references stay AddRef'ed, so actions keep working.
-    if (foregroundPath && fg && !elements_.empty() && impl_->cachedFgHwnd == fg) {
+    if (!options.bypassSnapshotCache && foregroundPath && fg && IsWindow(fg) &&
+        !elements_.empty() && impl_->cachedFgHwnd == fg) {
         const double ageMs = t0 - impl_->cachedAtMs;
         const double ttlMs = impl_->cacheTtlMs();
         if (ageMs <= ttlMs) {
@@ -739,11 +769,13 @@ int UiaModel::refresh(const UiaOptions& options) {
 
     double tFromHandle = 0, tFindAll = 0, tProps = 0, tPattern = 0, tParents = 0;
     int patternProbes = 0;
+    int offscreenSkipped = 0;  // nodes discarded before the expensive property round-trips
+    int passwordProbes = 0;    // IsPassword queries actually issued (text-capable roles only)
     bool budgetTruncated = false;
 
     IUIAutomationElement* root = nullptr;
     TreeScope scope = TreeScope_Descendants;
-    if (foregroundPath && fg) {
+    if (foregroundPath && fg && IsWindow(fg)) {
         const double a = NowMs();
         HRESULT hr = impl_->uia->ElementFromHandle(ToUiaHwnd(fg), &root);
         tFromHandle = NowMs() - a;
@@ -773,8 +805,13 @@ int UiaModel::refresh(const UiaOptions& options) {
         GetWindowTextW(fg, title, 511);
         fgTitle = WideToUtf8(title);
     }
+    if (!root && explicitTarget) {
+        lastError_ = "UIA target window unavailable";
+        lastRefreshMs_ = NowMs() - t0;
+        return 0;
+    }
     if (!root) {
-        // Foreground path failed (or full-desktop requested): use the desktop root.
+        // Unscoped foreground path failed (or full-desktop requested).
         fg = nullptr;
         const double a = NowMs();
         HRESULT hr = impl_->uia->GetRootElement(&root);
@@ -860,12 +897,13 @@ int UiaModel::refresh(const UiaOptions& options) {
         e.id = (int)raw.size();  // provisional; renumbered after filtering
 
         const double pe0 = NowMs();
-        // -- the always-needed trio: control type / name / bounds --
-        CONTROLTYPEID ct = 0;
-        if (SUCCEEDED(el->get_CurrentControlType(&ct))) e.role = roleFromUia((int)ct);
-        BSTR name = nullptr;
-        if (SUCCEEDED(el->get_CurrentName(&name)) && name) e.text = BstrToUtf8(name);
-        else if (name) SysFreeString(name);
+        // -- geometry + visibility FIRST: two provider calls decide whether the node
+        //    is kept at all. Chromium/Electron/WebView trees (and any scrolled list)
+        //    are mostly offscreen nodes; fetching all seven properties before the
+        //    filter cost five round-trips per discarded element. Measured with
+        //    tests/probes/probe_uia_cost.cpp (~0.23 ms per cross-process UIA call on
+        //    a 400-node Chromium window), this is the single biggest, and purely
+        //    behavioural-neutral, saving in this loop: the surviving set is identical.
         RECT r = {0, 0, 0, 0};
         const bool hasRect = SUCCEEDED(el->get_CurrentBoundingRectangle(&r));
         if (hasRect) {
@@ -873,17 +911,38 @@ int UiaModel::refresh(const UiaOptions& options) {
                                    (int)(r.bottom - r.top));
             e.bounds = e.screenBounds;  // UIA convention: desktop physical px (see file header)
         }
-        // -- cheap state: offscreen/enabled (needed for filtering + verification) --
         WINBOOL offscreen = FALSE;
         if (SUCCEEDED(el->get_CurrentIsOffscreen(&offscreen))) e.offscreen = offscreen != FALSE;
-        WINBOOL enabled = TRUE;
-        if (SUCCEEDED(el->get_CurrentIsEnabled(&enabled))) e.enabled = enabled != FALSE;
         e.visible = !e.offscreen;
-
         if (!hasRect || e.screenBounds.empty() || (e.offscreen && !options.includeOffscreen)) {
+            ++offscreenSkipped;
             el->Release();
             tProps += NowMs() - pe0;
             continue;
+        }
+
+        // -- then the properties a kept element actually needs: role / name / state --
+        CONTROLTYPEID ct = 0;
+        if (SUCCEEDED(el->get_CurrentControlType(&ct))) e.role = roleFromUia((int)ct);
+        BSTR name = nullptr;
+        if (SUCCEEDED(el->get_CurrentName(&name)) && name) e.text = BstrToUtf8(name);
+        else if (name) SysFreeString(name);
+        WINBOOL enabled = TRUE;
+        if (SUCCEEDED(el->get_CurrentIsEnabled(&enabled))) e.enabled = enabled != FALSE;
+        // Password edits never hand their value back; knowing this prevents the
+        // agent from "verifying" a successful fill by re-reading an empty box.
+        // Only text-capable roles can be password boxes (see RoleMayBePassword).
+        if (RoleMayBePassword(e.role)) {
+            WINBOOL isPassword = FALSE;
+            if (SUCCEEDED(el->get_CurrentIsPassword(&isPassword))) e.password = isPassword != FALSE;
+            ++passwordProbes;
+        }
+        // Owning process: a real click must reach a window of this process. Knowing the
+        // pid lets the click path refuse a point covered by some other application
+        // instead of pressing on whatever happens to be on top.
+        {
+            int pidValue = 0;
+            if (SUCCEEDED(el->get_CurrentProcessId(&pidValue))) e.pid = pidValue;
         }
 
         // -- extra replay properties only for actionable roles + windows --
@@ -919,9 +978,9 @@ int UiaModel::refresh(const UiaOptions& options) {
         lastRefreshMs_ = NowMs() - t0;
         PC_LOGD("vision",
                 "[uia] refresh fg=%d elements=0 total=%.2fms [fromHandle %.2f findAll %.2f "
-                "props %.2f] truncated=%d",
+                "props %.2f] truncated=%d offscreenSkipped=%d passwordProbes=%d",
                 foregroundPath ? 1 : 0, lastRefreshMs_, tFromHandle, tFindAll, tProps,
-                budgetTruncated ? 1 : 0);
+                budgetTruncated ? 1 : 0, offscreenSkipped, passwordProbes);
         return 0;
     }
 
@@ -982,10 +1041,11 @@ int UiaModel::refresh(const UiaOptions& options) {
     }
     PC_LOGD("vision",
             "[uia] refresh fg=%d hwnd=%p elems=%d/%d total=%.2fms [fromHandle %.2f findAll %.2f "
-            "props %.2f pattern %.2f(%d probes) parents %.2f] truncated=%d",
+            "props %.2f pattern %.2f(%d probes) parents %.2f] truncated=%d offscreenSkipped=%d "
+            "passwordProbes=%d",
             foregroundPath ? 1 : 0, (void*)fg, (int)elements_.size(), count, lastRefreshMs_,
             tFromHandle, tFindAll, tProps, tPattern, patternProbes, tParents,
-            budgetTruncated ? 1 : 0);
+            budgetTruncated ? 1 : 0, offscreenSkipped, passwordProbes);
     return (int)elements_.size();
 }
 
@@ -1091,6 +1151,181 @@ bool UiaModel::matchesPoint(int elementId, const PointI& screenPoint) const {
     return same != FALSE;
 }
 
+namespace {
+struct ReleaseComRef {
+    void operator()(IUnknown* ref) const { ref->Release(); }
+};
+
+template <typename T>
+using ComRef = std::unique_ptr<T, ReleaseComRef>;
+
+bool InNativeScope(HWND window, HWND root, DWORD processId) {
+    DWORD ownerPid = 0;
+    return window && GetWindowThreadProcessId(window, &ownerPid) && ownerPid == processId &&
+           GetAncestor(window, GA_ROOT) == root;
+}
+
+bool ReadActionBounds(IUIAutomationElement* element, RECT& bounds) {
+    BOOL enabled = FALSE, offscreen = TRUE;
+    return SUCCEEDED(element->get_CurrentIsEnabled(&enabled)) && enabled &&
+           SUCCEEDED(element->get_CurrentIsOffscreen(&offscreen)) && !offscreen &&
+           SUCCEEDED(element->get_CurrentBoundingRectangle(&bounds)) && !IsRectEmpty(&bounds);
+}
+}  // namespace
+
+std::vector<PointI> UiaModel::candidatePoints(int elementId) const {
+    EnsureThreadCom();
+    if (!impl_) return {};
+    ComRef<IUIAutomationElement> target;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        target.reset(GrabElement(impl_->com, elementId));
+    }
+    RECT bounds{};
+    if (!target || !ReadActionBounds(target.get(), bounds)) return {};
+
+    std::vector<PointI> points;
+    POINT clickable{};
+    BOOL gotPoint = FALSE;
+    if (SUCCEEDED(target->GetClickablePoint(&clickable, &gotPoint)) && gotPoint &&
+        PtInRect(&bounds, clickable))
+        points.emplace_back(clickable.x, clickable.y);
+
+    const int64_t width = int64_t{bounds.right} - bounds.left;
+    const int64_t height = int64_t{bounds.bottom} - bounds.top;
+    const auto add = [&](int xQuarter, int yQuarter) {
+        const PointI point(static_cast<int>(bounds.left + width * xQuarter / 4),
+                           static_cast<int>(bounds.top + height * yQuarter / 4));
+        if (std::find(points.begin(), points.end(), point) == points.end()) points.push_back(point);
+    };
+    add(2, 2);
+    // A narrow overlay can cover the center without blocking the whole control.
+    if (width >= 12) { add(1, 2); add(3, 2); }
+    if (height >= 12) { add(2, 1); add(2, 3); }
+    return points;
+}
+
+UiaPointMatch UiaModel::classifyPoint(int elementId, const PointI& screenPoint, void* rootHwnd,
+                                      unsigned long processId) const {
+    using Match = UiaPointMatch;
+    const HWND root = static_cast<HWND>(rootHwnd);
+    if (!impl_ || !root || !processId) return Match::Unavailable;
+    if (!InNativeScope(root, root, processId)) return Match::Mismatch;
+    const POINT point{screenPoint.x, screenPoint.y};
+    const HWND receiver = WindowFromPoint(point);
+    if (!InNativeScope(receiver, root, processId)) return Match::Mismatch;
+
+    EnsureThreadCom();
+    ComRef<IUIAutomation> automation;
+    ComRef<IUIAutomationElement> target;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->uia) return Match::Unavailable;
+        impl_->uia->AddRef();
+        automation.reset(impl_->uia);
+        target.reset(GrabElement(impl_->com, elementId));
+    }
+    RECT bounds{};
+    if (!target || !ReadActionBounds(target.get(), bounds)) return Match::Unavailable;
+    if (!PtInRect(&bounds, point)) return Match::Mismatch;
+
+    IUIAutomationElement* rawHit = nullptr;
+    const HRESULT hitHr = automation->ElementFromPoint(point, &rawHit);
+    ComRef<IUIAutomationElement> cur(rawHit);
+    if (FAILED(hitHr) || !cur) return Match::Unavailable;
+
+    ComRef<IUIAutomationTreeWalker> walker;
+    Match identity = Match::Unavailable;
+    constexpr int maxParentHops = 24;
+    for (int hops = 0; hops <= maxParentHops; ++hops) {
+        int nodePid = 0;
+        UIA_HWND native = 0;
+        if (FAILED(cur->get_CurrentProcessId(&nodePid)) ||
+            FAILED(cur->get_CurrentNativeWindowHandle(&native))) return Match::Unavailable;
+        const HWND nodeHwnd = FromUiaHwnd(native);
+        if (static_cast<DWORD>(nodePid) != processId ||
+            (nodeHwnd && !InNativeScope(nodeHwnd, root, processId))) return Match::Mismatch;
+
+        if (identity == Match::Unavailable) {
+            BOOL same = FALSE;
+            if (FAILED(automation->CompareElements(target.get(), cur.get(), &same)))
+                return Match::Unavailable;
+            if (same) identity = hops == 0 ? Match::Target : Match::Descendant;
+        }
+        // A HWND on the hit alone does not anchor a virtual target. Require a
+        // native owner on the target or on its raw ancestry, as well as identity.
+        if (identity != Match::Unavailable && nodeHwnd) {
+            if (WindowFromPoint(point) != receiver || !InNativeScope(receiver, root, processId) ||
+                !InNativeScope(root, root, processId)) return Match::Mismatch;
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (static_cast<size_t>(elementId) >= impl_->com.size() ||
+                impl_->com[static_cast<size_t>(elementId)] != target.get()) return Match::Unavailable;
+            return identity;
+        }
+        if (hops == maxParentHops) break;
+        if (!walker) {
+            IUIAutomationTreeWalker* rawWalker = nullptr;
+            const HRESULT walkerHr = automation->get_RawViewWalker(&rawWalker);
+            walker.reset(rawWalker);
+            if (FAILED(walkerHr) || !walker) return Match::Unavailable;
+        }
+        IUIAutomationElement* rawParent = nullptr;
+        const HRESULT parentHr = walker->GetParentElement(cur.get(), &rawParent);
+        cur.reset(rawParent);
+        if (FAILED(parentHr)) return Match::Unavailable;
+        if (!cur) return identity == Match::Unavailable ? Match::Mismatch : Match::Unavailable;
+    }
+    return Match::Unavailable;
+}
+
+bool UiaModel::readNativeButton(void* childHwnd, unsigned long processId, std::string& name,
+                                PointI& screenPoint) {
+    const HWND child = static_cast<HWND>(childHwnd);
+    EnsureThreadCom();
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->uia) {
+        // Unlike initialize(), do not warm up against the unrelated foreground window.
+        if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_IUIAutomation, (void**)&impl_->uia)) || !impl_->uia)
+            return false;
+        ready_ = true;
+    }
+    struct ElementRef {
+        IUIAutomationElement* value = nullptr;
+        ~ElementRef() { if (value) value->Release(); }
+    } element, live;
+    if (FAILED(impl_->uia->ElementFromHandle(ToUiaHwnd(child), &element.value)) || !element.value)
+        return false;
+    auto readIdentity = [&](IUIAutomationElement* el, std::string& label, RECT& rect) {
+        UIA_HWND native = 0;
+        int pid = 0;
+        CONTROLTYPEID type = 0;
+        BOOL enabled = FALSE, offscreen = TRUE;
+        if (FAILED(el->get_CurrentNativeWindowHandle(&native)) || FromUiaHwnd(native) != child ||
+            FAILED(el->get_CurrentProcessId(&pid)) || static_cast<unsigned long>(pid) != processId ||
+            FAILED(el->get_CurrentControlType(&type)) || type != UIA_ButtonControlTypeId ||
+            FAILED(el->get_CurrentIsEnabled(&enabled)) || !enabled ||
+            FAILED(el->get_CurrentIsOffscreen(&offscreen)) || offscreen ||
+            FAILED(el->get_CurrentBoundingRectangle(&rect)) || IsRectEmpty(&rect)) return false;
+        BSTR title = nullptr;
+        const HRESULT hr = el->get_CurrentName(&title);
+        label = BstrToUtf8(title);
+        return SUCCEEDED(hr) && !label.empty();
+    };
+    RECT bounds{}, liveBounds{};
+    std::string label, liveLabel;
+    BOOL same = FALSE;
+    if (!readIdentity(element.value, label, bounds) ||
+        FAILED(impl_->uia->ElementFromHandle(ToUiaHwnd(child), &live.value)) || !live.value ||
+        FAILED(impl_->uia->CompareElements(element.value, live.value, &same)) || !same ||
+        !readIdentity(live.value, liveLabel, liveBounds) || label != liveLabel ||
+        !EqualRect(&bounds, &liveBounds)) return false;
+    name = std::move(label);
+    screenPoint = {static_cast<int>((static_cast<int64_t>(bounds.left) + bounds.right) / 2),
+                   static_cast<int>((static_cast<int64_t>(bounds.top) + bounds.bottom) / 2)};
+    return true;
+}
+
 bool UiaModel::invoke(int elementId) {
     EnsureThreadCom();
     if (!impl_ || !impl_->uia) return false;
@@ -1121,6 +1356,52 @@ bool UiaModel::invoke(int elementId) {
     el->Release();
     if (!ok) lastError_ = "invoke: InvokePattern/LegacyIAccessible unavailable or failed";
     return ok;
+}
+
+bool UiaModel::invokeScopedListItem(int elementId, void* rootHwnd, unsigned long processId,
+                                    const std::string& name, const std::string& className,
+                                    const std::function<bool()>& allowDispatch) {
+    EnsureThreadCom();
+    const HWND root = static_cast<HWND>(rootHwnd);
+    if (!impl_ || !root || !processId || name.empty() || className.empty() ||
+        GetForegroundWindow() != root || !InNativeScope(root, root, processId)) return false;
+    ComRef<IUIAutomation> automation;
+    ComRef<IUIAutomationElement> target;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->uia) return false;
+        impl_->uia->AddRef();
+        automation.reset(impl_->uia);
+        target.reset(GrabElement(impl_->com, elementId));
+    }
+    if (!target) return false;
+    IUIAutomationInvokePattern* raw = nullptr;
+    const bool gotPattern = GetPattern(target.get(), UIA_InvokePatternId, IID_IUIAutomationInvokePattern,
+                                       reinterpret_cast<void**>(&raw));
+    ComRef<IUIAutomationInvokePattern> pattern(raw);
+    if (!gotPattern || !pattern) return false;
+
+    RECT bounds{};
+    int pid = 0;
+    CONTROLTYPEID type = 0;
+    if (!ReadActionBounds(target.get(), bounds) || FAILED(target->get_CurrentProcessId(&pid)) ||
+        static_cast<unsigned long>(pid) != processId || FAILED(target->get_CurrentControlType(&type)) ||
+        type != UIA_ListItemControlTypeId) return false;
+    BSTR liveName = nullptr, liveClass = nullptr;
+    const bool sameLabel = SUCCEEDED(target->get_CurrentName(&liveName)) && liveName &&
+        BstrToUtf8(liveName) == name && SUCCEEDED(target->get_CurrentClassName(&liveClass)) &&
+        liveClass && BstrToUtf8(liveClass) == className;
+    SysFreeString(liveName);
+    SysFreeString(liveClass);
+    if (!sameLabel || !InNativeScope(NativeWindowOf(automation.get(), target.get()), root, processId)) return false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (static_cast<size_t>(elementId) >= impl_->com.size() ||
+            impl_->com[static_cast<size_t>(elementId)] != target.get()) return false;
+    }
+    if (!allowDispatch || !allowDispatch() || GetForegroundWindow() != root ||
+        !InNativeScope(root, root, processId)) return false;
+    return SUCCEEDED(pattern->Invoke());
 }
 
 bool UiaModel::setValue(int elementId, const std::string& utf8) {
@@ -1385,6 +1666,10 @@ bool UiaModel::activateWindow(int elementId) {
         lastError_ = "activateWindow: element has no native window";
         return false;
     }
+    // An element inside a dialog reports the dialog's window, but a control with its
+    // own HWND (classic Win32 button) reports itself: activating that child would
+    // make every later foreground query name the button.
+    hwnd = RootOf(hwnd);
     if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
     if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOW);
     if (GetForegroundWindow() == hwnd) return true;
@@ -1552,7 +1837,7 @@ std::vector<UiaModel::ChangeEvent> UiaModel::pollChanges() {
 // Foreground helpers (Win32 only - cheap, no tree walk)
 // ---------------------------------------------------------------------------
 std::string UiaModel::foregroundWindowTitle() const {
-    HWND hwnd = GetForegroundWindow();
+    HWND hwnd = ForegroundRoot();
     if (!hwnd) return std::string();
     wchar_t title[1024] = {0};
     int n = GetWindowTextW(hwnd, title, 1023);
@@ -1561,7 +1846,7 @@ std::string UiaModel::foregroundWindowTitle() const {
 }
 
 std::string UiaModel::foregroundProcessName() const {
-    HWND hwnd = GetForegroundWindow();
+    HWND hwnd = ForegroundRoot();
     if (!hwnd) return std::string();
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -1582,7 +1867,7 @@ std::string UiaModel::foregroundProcessName() const {
 }
 
 RectI UiaModel::foregroundWindowBounds() const {
-    HWND hwnd = GetForegroundWindow();
+    HWND hwnd = ForegroundRoot();
     if (!hwnd) return RectI();
     RECT r = {0, 0, 0, 0};
     // DWMWA_EXTENDED_FRAME_BOUNDS = 9: excludes the invisible resize border.

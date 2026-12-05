@@ -25,6 +25,8 @@ struct GroundOptions {
     bool preferForeground = true;
     // For typing targets prefer editable elements.
     bool wantTextInput = false;
+    // Match a current, actionable accessibility label without fuzzy fallback.
+    bool exactUiaAction = false;
     // Spatial hint: "the one near (x,y)" (image coords); zero weight when negative.
     PointI nearPoint{-100000, -100000};
 };

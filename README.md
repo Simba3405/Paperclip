@@ -1,7 +1,17 @@
 # Paperclip · 本地视觉优先的 Windows 电脑操作 AI
 
-> v2 重构完成度：模块化工程 + 本地视觉引擎 + Agent 层 + ImGui Studio **全部跑通**。
-> 本文档面向使用者与后续开发者；技术细节见 [架构文档](docs/ARCHITECTURE.md) 与 [视觉引擎设计](docs/VISION_ENGINE.md)。
+<p align="left">
+  <img src="assets/branding/logo_256.png" width="88" alt="Paperclip">
+</p>
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue.svg)](#22-运行环境)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-informational.svg)](#21-编译)
+
+> 当前版本 **v0.5.0**。本文档面向使用者与后续开发者；技术细节见 [架构文档](docs/ARCHITECTURE.md) 与 [视觉引擎设计](docs/VISION_ENGINE.md)。
+
+Paperclip 以 **MIT 协议**开源 —— 见 [LICENSE](LICENSE)，第三方组件许可见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。想参与开发先读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ---
 
@@ -49,7 +59,7 @@ Paperclip 让 AI 像人一样操作 Windows：看屏幕、找控件、点击、�
 ### 2.1 编译
 
 ```powershell
-cd D:\paperclip_project\paperclip
+git clone <this-repo> paperclip; cd paperclip
 .\scripts\build.ps1            # 全量构建（约 12 秒增量 / 首次约 60 秒）
 ```
 产物在 `build\bin\`。要求：`g++`（MinGW-w64 GCC 13+）、`cmake`、`ninja` 在 PATH。
@@ -255,6 +265,9 @@ route planner pro         # 主 Agent 用强模型
 | 参数 | 说明 |
 |---|---|
 | `<目标>` | 任务目标（中英文均可，可含空格；不带目标时进入交互输入模式） |
+| `--permission LEVEL` | 权限档：`read-only` / `workspace` / `full` / `auto`（默认按运行模式推断）。档位只决定「哪些动作要先问你」，不决定工具存不存在 |
+| `--workspace DIR` | 开发/文件工作区目录（同时把该目录作为 workspace 档的写入边界） |
+| `--allow-workspace-write` | 旧的写权限开关；等价于 `--permission workspace`，仅为兼容保留 |
 | `--dry-run` | 干跑：不注入鼠标键盘、不执行 UI 动作，只输出规划与"将要执行的动作" |
 | `--no-vision` | 纯文本模式：不初始化本地视觉引擎（只剩命令行/文件/耳朵工具可用） |
 | `--audio` | 启用听力（系统声音/麦克风 + 本地语音识别，工具 `<listen>`/`<sound_level>`）；默认关闭 |
@@ -264,15 +277,34 @@ route planner pro         # 主 Agent 用强模型
 | `--selftest` | 完全离线自检（解析器/上下文/配置/工具目录/自主循环/文件工具/DONE 回归），不联网、不操作桌面 |
 | `--help` | 帮助 |
 
-权限策略（Studio 与 CLI 共用同一套，写在 `Public/config.txt` 的 `option` 里）：
+权限档：同一台机器上的动作分四类（读信息 / 写文件 / 命令行 / 操作桌面 / 访问网络），档位决定哪些类可以直接做、
+哪些要先问你——**任何档位都不会让工具消失**，所以一个任务可以同时看屏、跑命令、改文件。
+
+| 档位 | 直接执行 | 先询问 |
+|---|---|---|
+| `read-only` 只读 | 观察屏幕、读文件、联网 | 写文件、命令、桌面动作 |
+| `workspace` 工作区内 | 上面全部 + 工作区内的写入 | 命令、桌面动作、工作区之外的写入 |
+| `auto` 自动审查（默认） | 上面全部 + 桌面动作 | 命令、工作区之外的写入 |
+| `full` 完全权限 | 全部 | 无 |
+
+被问到时会弹窗（Studio）或打印三选一（CLI）：**允许一次 / 一直允许 / 拒绝**；「一直允许」在当前进程内有效，不落盘。
+`--dry-run` 下不询问（没有动作真的会执行）。
+
+配置文件写法（`Public/config.txt` 的 `option` 里，Studio 与 CLI 共用）：
+
+```ini
+option permission_mode auto       # read-only | workspace | full | auto（不写则按运行模式推断）
+```
+
+强制的附加限制仍然生效，与档位叠加：
 
 ```ini
 option deny_tools run,key          # 直接禁用某些工具
 option allow_ui 0                  # 禁止 UI 动作（只能命令行/文件）
 option allow_shell 0               # 禁止 run
 option allow_file_write 0          # 禁止 write/edit
-option require_approval_ui 1       # 每个 UI 动作前询问 y/n
-option require_approval_shell 1    # 每条 shell 命令前询问 y/n
+option require_approval_ui 1       # 每个 UI 动作前都询问
+option require_approval_shell 1    # 每条 shell 命令前都询问
 option cli_first 0                 # 关闭"命令行优先"策略
 ```
 
@@ -459,7 +491,7 @@ Paperclip 的架构本来就是为"弱模型 + 本地视觉引擎"设计的：�
 | 现象 | 处理 |
 |---|---|
 | `llama-server` 启动即退出 | 看 `UserData\logs\local_model_*.log/.err.log`：模型文件不完整、RAM 不足、端口被占用 |
-| 模型下载 404 / 卡住 | 脚本已内置 ModelScope 优先；仍失败可手动下载放到 `D:\paperclip_project\local_ai\models\` 后重跑 setup |
+| 模型下载 404 / 卡住 | 脚本已内置 ModelScope 优先；仍失败可手动下载放到 `<仓库>\local_ai\models\`（或 `%USERPROFILE%\Paperclip\local_ai\models\`）后重跑 setup |
 | `-Action status` 显示未运行 | 先 `-Action start`；端口被别的程序占用时用 `-Port/-VisionPort` 换端口（config 用默认端口时别换） |
 | 换更小/更大模型 | `-Action setup -ModelSet tiny|quality -Download`，再 `stop` → `start`（同一档位的文件才会被使用） |
 | 系统变卡 / 可用内存 <1GB | 两个本地服务同时加载约占 5.2–5.8GB；用 `-Action start -SkipVision` 只起文本，或换 16GB+ 内存的机器 |
@@ -658,3 +690,34 @@ Paperclip 拥有完整的本机操作能力（鼠标/键盘/命令）。请：
 - [spikes/uia/README.md](spikes/uia/README.md) —— UIA 能力实测报告（483 元素/231ms、事件/Pattern 结论）
 - [spikes/ocr/](spikes/ocr/) —— WinRT OCR ABI 探针（原生 OCR 的来源）
 - [spikes/runtime/probe.cpp](spikes/runtime/probe.cpp) —— DXGI 采集 + ImGui DX11 参考实现
+
+---
+
+## 8. 开源与致谢
+
+- **协议**：[MIT](LICENSE) —— 可自由使用、修改、分发与商用，保留版权声明即可。
+- **第三方组件**：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出随仓库分发的
+  curl / Dear ImGui / nlohmann json / SQLite / stb，以及运行时动态链接的 Qt 6（LGPL-3.0）。
+- **参与开发**：[CONTRIBUTING.md](CONTRIBUTING.md) 有环境要求、四条合并门槛和代码约定
+  （尤其：不要用 PowerShell 文本管道写 `.cpp`，GBK 往返会把中文字面量变成 `?`）。
+- **安全**：这是一个会真实操作你桌面的程序。默认权限档位只会「先问再做」，但请务必
+  在虚拟机或隔离环境里试新模型/新插件。**不要把带真实 API Key 的 `Public\config.txt`
+  提交进仓库**——`.gitignore` 已经挡住它，示例配置见 `Public\config.txt.example`。
+
+### 目录速览
+
+```
+apps/          可执行程序（CLI / Qt Studio / 探针）
+src/           引擎实现：vision / agent / net / core / platform / qt_studio
+include/       对外头文件（与 src 同构）
+tests/         单元测试（pc_tests）、e2e 脚本、探针
+plugins/       内置插件（download / vscode / devtools）与测试夹具
+third_party/   随仓库分发的第三方源码与 curl 运行库
+docs/          架构、视觉引擎、工作流与各版本发布说明
+scripts/       build.ps1 / package.ps1 / 本地模型管理 / 安装包
+```
+
+### 版本
+
+当前 `0.5.0`。历史发布说明见 [docs/RELEASE_0.5.0.md](docs/RELEASE_0.5.0.md) 及
+`docs/RELEASE_*.md`。

@@ -9,6 +9,7 @@
 // This translation unit is self-contained: it includes only Qt and the module
 // header, and never writes to the filesystem.
 #include "qt_studio/workspace_panel.h"
+#include "qt_studio/i18n.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -34,6 +35,9 @@
 
 #include <algorithm>
 #include <deque>
+
+// Localisation short-hand (see qt_studio/i18n.h).
+namespace i18n = pc::qtstudio;
 
 namespace pc::qtstudio {
 namespace {
@@ -130,8 +134,8 @@ void WorkspacePanel::buildUi() {
     m_pathLabel->setFont(monospaceFont());
     m_pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    m_refreshButton = new QPushButton(QStringLiteral("刷新目录"), this);
-    m_insertButton = new QPushButton(QStringLiteral("插入到对话"), this);
+    m_refreshButton = new QPushButton(i18n::tr("刷新目录", "Refresh"), this);
+    m_insertButton = new QPushButton(i18n::tr("插入到对话", "Insert into chat"), this);
     m_insertButton->setEnabled(false);
     topRow->addWidget(m_pathLabel, 1);
     topRow->addWidget(m_refreshButton);
@@ -144,7 +148,7 @@ void WorkspacePanel::buildUi() {
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setAlternatingRowColors(false);
     m_list->setMinimumHeight(80);
-    m_list->setToolTip(QStringLiteral("单击文件即可在下方只读预览（最多 64KB）"));
+    m_list->setToolTip(i18n::tr("单击文件即可在下方只读预览（最多 64KB）", "Select a file to preview it read-only below (up to 64 KB)"));
 
     auto* previewWrap = new QWidget(m_splitter);
     auto* previewLayout = new QVBoxLayout(previewWrap);
@@ -161,7 +165,7 @@ void WorkspacePanel::buildUi() {
     m_preview->setFont(monospaceFont());
     m_preview->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     m_preview->setPlaceholderText(
-        QStringLiteral("点击上方文件进行只读预览（最多读取 64KB）；文件内容不会被打包或上传。"));
+        i18n::tr("点击上方文件进行只读预览（最多读取 64KB）；文件内容不会被打包或上传。", "Select a file above for a read-only preview (up to 64 KB). Nothing is packaged or uploaded."));
     previewLayout->addWidget(m_previewPathLabel);
     previewLayout->addWidget(m_statusLabel);
     previewLayout->addWidget(m_preview, 1);
@@ -212,9 +216,9 @@ void WorkspacePanel::populateList() {
     m_list->clear();
     const QDir dir(m_rootPath);
     if (!dir.exists()) {
-        auto* placeholder = new QListWidgetItem(QStringLiteral("目录不存在或无法读取"), m_list);
+        auto* placeholder = new QListWidgetItem(i18n::tr("目录不存在或无法读取", "Folder not found or unreadable"), m_list);
         placeholder->setFlags(Qt::NoItemFlags);
-        m_pathLabel->setToolTip(m_rootPath + QStringLiteral("\n（目录不存在）"));
+        m_pathLabel->setToolTip(m_rootPath + i18n::tr("\n（目录不存在）", "\n(folder not found)"));
         return;
     }
 
@@ -232,7 +236,7 @@ void WorkspacePanel::populateList() {
             // recurse, so they show a hint instead of pretending to navigate.
             item->setFlags(Qt::ItemIsEnabled);
             item->setForeground(palette().color(QPalette::Mid));
-            item->setToolTip(QStringLiteral("子目录（本面板只浏览当前目录，不递归）"));
+            item->setToolTip(i18n::tr("子目录（本面板只浏览当前目录，不递归）", "Subfolder (this panel lists the current folder only, no recursion)"));
         } else {
             if (files >= kMaxFiles) continue;
             ++files;
@@ -247,11 +251,11 @@ void WorkspacePanel::populateList() {
         }
     }
     if (m_list->count() == 0) {
-        auto* placeholder = new QListWidgetItem(QStringLiteral("目录为空或无法读取"), m_list);
+        auto* placeholder = new QListWidgetItem(i18n::tr("目录为空或无法读取", "Folder is empty or unreadable"), m_list);
         placeholder->setFlags(Qt::NoItemFlags);
     } else {
         m_pathLabel->setToolTip(
-            QStringLiteral("%1\n目录 %2 个（上限 %3）· 文件 %4 个（上限 %5）")
+            i18n::tr("%1\n目录 %2 个（上限 %3）· 文件 %4 个（上限 %5）", "%1\n%2 folders (limit %3) · %4 files (limit %5)")
                 .arg(m_rootPath)
                 .arg(dirs)
                 .arg(kMaxDirectories)
@@ -270,14 +274,14 @@ void WorkspacePanel::loadPreview(const QString& absolutePath) {
     QFileInfo info(absolutePath);
     if (!info.exists() || !info.isFile()) {
         m_previewIsError = true;
-        m_statusLabel->setText(QStringLiteral("无法读取（空文件或不存在）"));
+        m_statusLabel->setText(i18n::tr("无法读取（空文件或不存在）", "Cannot read (empty or missing)"));
         m_statusLabel->setStyleSheet(QStringLiteral("color:#B91C1C;"));
         updatePreviewChrome();
         return;
     }
     if (info.size() <= 0) {
         m_previewIsError = true;
-        m_statusLabel->setText(QStringLiteral("无法读取（空文件或不存在）"));
+        m_statusLabel->setText(i18n::tr("无法读取（空文件或不存在）", "Cannot read (empty or missing)"));
         m_statusLabel->setStyleSheet(QStringLiteral("color:#B91C1C;"));
         updatePreviewChrome();
         return;
@@ -286,7 +290,7 @@ void WorkspacePanel::loadPreview(const QString& absolutePath) {
     QFile file(absolutePath);
     if (!file.open(QIODevice::ReadOnly)) {
         m_previewIsError = true;
-        m_statusLabel->setText(QStringLiteral("无法读取: %1").arg(file.errorString()));
+        m_statusLabel->setText(i18n::tr("无法读取: %1", "Cannot read: %1").arg(file.errorString()));
         m_statusLabel->setStyleSheet(QStringLiteral("color:#B91C1C;"));
         updatePreviewChrome();
         return;
@@ -298,7 +302,7 @@ void WorkspacePanel::loadPreview(const QString& absolutePath) {
     const bool binary = bytes.left(4096).contains('\0');
     if (binary) {
         m_previewIsError = true;
-        m_statusLabel->setText(QStringLiteral("二进制文件，未预览（%1 字节）").arg(info.size()));
+        m_statusLabel->setText(i18n::tr("二进制文件，未预览（%1 字节）", "Binary file, not previewed (%1 bytes)").arg(info.size()));
         m_statusLabel->setStyleSheet(QStringLiteral("color:#B45309;"));
         updatePreviewChrome();
         return;
@@ -314,8 +318,8 @@ void WorkspacePanel::loadPreview(const QString& absolutePath) {
     m_preview->setPlainText(text);
     m_statusLabel->setStyleSheet(QString());
     m_statusLabel->setText(
-        truncated ? QStringLiteral("只读预览 · 文件 %1 字节，仅显示前 64KB").arg(info.size())
-                  : QStringLiteral("只读预览 · %1 字节").arg(info.size()));
+        truncated ? i18n::tr("只读预览 · 文件 %1 字节，仅显示前 64KB", "Read-only preview · %1 bytes, first 64 KB shown").arg(info.size())
+                  : i18n::tr("只读预览 · %1 字节", "Read-only preview · %1 bytes").arg(info.size()));
     updatePreviewChrome();
 }
 
@@ -344,6 +348,40 @@ void WorkspacePanel::clearPreview() {
 
 QString WorkspacePanel::currentPreviewPath() const { return m_previewPath; }
 QString WorkspacePanel::currentPreviewText() const { return m_previewText; }
+
+bool WorkspacePanel::showFile(const QString& absolutePath) {
+    const QString cleaned = absolutePath.trimmed();
+    if (cleaned.isEmpty()) return false;
+    const QString resolved = QDir::cleanPath(QDir(cleaned).absolutePath());
+    if (!QFileInfo(resolved).isFile()) {
+        m_previewPath = resolved;
+        m_previewText.clear();
+        m_previewIsError = true;
+        m_statusLabel->setText(i18n::tr("无法读取（空文件或不存在）", "Cannot read (empty or missing)"));
+        m_statusLabel->setStyleSheet(QStringLiteral("color:#B91C1C;"));
+        m_preview->clear();
+        updatePreviewChrome();
+        return false;
+    }
+    // A read/write outside the selected root still needs a clickable target, so the
+    // panel follows the file into its own folder instead of refusing to show it.
+    const QString folder = QFileInfo(resolved).absolutePath();
+    if (QDir::cleanPath(m_rootPath) != folder) setRootPath(folder);
+    else if (m_list->count() == 0) refresh();
+    for (int row = 0; row < m_list->count(); ++row) {
+        auto* item = m_list->item(row);
+        if (item == nullptr) continue;
+        if (item->data(Qt::UserRole).toString() == resolved) {
+            m_list->setCurrentItem(item);
+            m_list->scrollToItem(item);
+            loadPreview(resolved);
+            return !m_previewIsError;
+        }
+    }
+    // Outside the list's caps (deep folders, >200 files): preview directly anyway.
+    loadPreview(resolved);
+    return !m_previewIsError;
+}
 
 void WorkspacePanel::setInsertCallback(
     std::function<void(const QString& path, const QString& content)> callback) {
@@ -381,13 +419,13 @@ void LogPanel::buildUi() {
     m_levelCombo->addItems({QStringLiteral("Trace"), QStringLiteral("Debug"), QStringLiteral("Info"),
                             QStringLiteral("Warn"), QStringLiteral("Error")});
     m_levelCombo->setCurrentIndex(1);  // legacy default: Debug
-    m_levelCombo->setToolTip(QStringLiteral("只看不低于该等级（对照 pc::LogLevel）"));
+    m_levelCombo->setToolTip(i18n::tr("只看不低于该等级（对照 pc::LogLevel）", "Show this level and above (matches pc::LogLevel)"));
 
-    m_autoScroll = new QCheckBox(QStringLiteral("自动滚动"), this);
+    m_autoScroll = new QCheckBox(i18n::tr("自动滚动", "Auto-scroll"), this);
     m_autoScroll->setChecked(true);
 
-    m_clearButton = new QPushButton(QStringLiteral("清空"), this);
-    m_clearButton->setToolTip(QStringLiteral("清空本面板的内存日志（不影响正在运行的进程）"));
+    m_clearButton = new QPushButton(i18n::tr("清空", "Clear"), this);
+    m_clearButton->setToolTip(i18n::tr("清空本面板的内存日志（不影响正在运行的进程）", "Clear this panel's in-memory log (the running process is unaffected)"));
 
     m_countLabel = new QLabel(this);
     m_countLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -400,7 +438,7 @@ void LogPanel::buildUi() {
     root->addLayout(topRow);
 
     m_filterEdit = new QLineEdit(this);
-    m_filterEdit->setPlaceholderText(QStringLiteral("过滤 tag / 文本"));
+    m_filterEdit->setPlaceholderText(i18n::tr("过滤 tag / 文本", "Filter by tag or text"));
     root->addWidget(m_filterEdit);
 
     m_view = new QTextEdit(this);
@@ -408,7 +446,7 @@ void LogPanel::buildUi() {
     m_view->setAcceptRichText(true);
     m_view->setFont(monospaceFont());
     m_view->setLineWrapMode(QTextEdit::NoWrap);
-    m_view->setPlaceholderText(QStringLiteral("暂无日志：运行任务后 CLI stdout/stderr 会实时显示在这里。"));
+    m_view->setPlaceholderText(i18n::tr("暂无日志：运行任务后 CLI stdout/stderr 会实时显示在这里。", "No log output yet. CLI stdout/stderr appears here live once a task is running."));
     root->addWidget(m_view, 1);
 
     connect(m_clearButton, &QPushButton::clicked, this, [this]() { clear(); });
@@ -417,8 +455,14 @@ void LogPanel::buildUi() {
     connect(m_filterEdit, &QLineEdit::textChanged, this,
             [this](const QString&) { onFilterChanged(); });
 
-    m_bodyColor = m_view->palette().color(QPalette::Text);
     updateCountLabel();
+}
+
+void LogPanel::setTheme(const QColor& ink, const QColor& accent) {
+    m_bodyColor = ink;
+    m_tagColor = accent;
+    m_hasTheme = true;
+    rebuildView();  // repaint existing entries with the new ink
 }
 
 void LogPanel::setMaxEntries(int maxEntries) {
@@ -529,16 +573,22 @@ void LogPanel::rebuildView() {
 
 void LogPanel::appendEntryToView(const Entry& entry) {
     const bool darkUi = palette().color(QPalette::Window).lightness() < 128;
-    const QColor body = logColor(entry.severity, darkUi, m_bodyColor);
+    // Fall back to the palette only when no theme was pushed: capturing it once at
+    // construction is what made light-theme entries invisible in the dark theme.
+    const QColor body = logColor(entry.severity, darkUi,
+                                 m_hasTheme ? m_bodyColor : m_view->palette().color(QPalette::Text));
+    const QColor tagColor = m_hasTheme ? m_tagColor : QColor(0x25, 0x63, 0xEB);
     const QString timestamp =
         QDateTime::fromMSecsSinceEpoch(entry.timestampMs).toString(QStringLiteral("HH:mm:ss.zzz"));
     const QString tag = entry.tag.isEmpty() ? QStringLiteral("-") : entry.tag;
     const QString line =
         QStringLiteral(
-            "<span style='color:#94A3B8;'>%1</span> "
-            "<span style='color:#2563EB;font-weight:600;'>[%2]</span> "
+            "<span style='color:%5;'>%1</span> "
+            "<span style='color:%6;font-weight:600;'>[%2]</span> "
             "<span style='color:%3;'>%4</span><br/>")
-            .arg(timestamp, htmlEscapedWithBreaks(tag), body.name(), htmlEscapedWithBreaks(entry.text));
+            .arg(timestamp, htmlEscapedWithBreaks(tag), body.name(), htmlEscapedWithBreaks(entry.text),
+                 darkUi ? QStringLiteral("#94A3B8") : QStringLiteral("#7C8A88"),
+                 tagColor.name());
     QTextCursor cursor(m_view->document());
     cursor.movePosition(QTextCursor::End);
     cursor.insertHtml(line);
@@ -550,9 +600,12 @@ void LogPanel::updateCountLabel() {
     for (const Entry& entry : m_entries) {
         if (passesFilter(entry)) ++visible;
     }
-    m_countLabel->setText(QStringLiteral("显示 %1 / %2 条日志（内存环缓冲）")
+    m_countLabel->setText(i18n::tr("显示 %1/%2 条", "Showing %1/%2 lines")
                               .arg(visible)
                               .arg(m_entries.size()));
+    m_countLabel->setToolTip(
+        i18n::tr("日志来自内存环缓冲（不写盘），超过上限后最早的行会被覆盖。",
+                 "Logs come from an in-memory ring buffer (never written to disk); the oldest lines are dropped at the limit."));
 }
 
 bool LogPanel::isAtBottom() const {

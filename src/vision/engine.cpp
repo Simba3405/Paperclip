@@ -43,8 +43,21 @@ RectI elementClickRect(const Element& e) {
     RectI r = e.screenBounds;
     if (r.w < kMinTargetSize) r.w = kMinTargetSize;
     if (r.h < kMinTargetSize) r.h = kMinTargetSize;
+    // Keep the click inside the element: an element that is partially off-screen (or whose cached
+    // rectangle went stale) used to be clicked at its raw centre, which for a clipped control is a
+    // point outside the window — the pointer clamp then reported a plausible, wrong click.
+    const int insetX = std::min(4, std::max(0, r.w / 4));
+    const int insetY = std::min(4, std::max(0, r.h / 4));
+    if (r.w - insetX * 2 > 0 && r.h - insetY * 2 > 0) {
+        r.x += insetX;
+        r.y += insetY;
+        r.w -= insetX * 2;
+        r.h -= insetY * 2;
+    }
     return r;
 }
+
+PointI elementClickPoint(const Element& e) { return elementClickRect(e).center(); }
 
 Role guessCvRole(const RectI& box, float score, const RectI& screen) {
     const double aspect = box.aspect();
@@ -181,7 +194,7 @@ const Win32Child* findAssociatedLabel(const Win32Child& target, const std::vecto
 }
 
 void appendWin32Elements(const Snapshot& snapshot, std::vector<Element>& out) {
-    HWND fg = GetForegroundWindow();
+    HWND fg = static_cast<HWND>(platform::rootWindow(GetForegroundWindow()));
     if (!fg) return;
     std::vector<Win32Child> children;
     children.reserve(64);
@@ -393,7 +406,11 @@ Snapshot VisionEngine::perceive(const PerceiveOptions& options) {
 
     // ---- 1. capture ----
     Frame frame;
-    if (options.wantFrame || impl_->lastSnapshot.frame.empty()) {
+    if (options.scopedFrame) {
+        if (!options.scopedHwnd || platform::foregroundWindow().hwnd != options.scopedHwnd)
+            return snapshot;
+        frame = *options.scopedFrame;
+    } else if (options.wantFrame || impl_->lastSnapshot.frame.empty()) {
         const double t0 = nowMs();
         bool got = false;
         if (!options.roi.empty()) {
@@ -413,7 +430,7 @@ Snapshot VisionEngine::perceive(const PerceiveOptions& options) {
         frame.cursorVisible = impl_->lastSnapshot.cursorVisible;
     }
 
-    if (frame.image.empty()) {
+    if (frame.image.empty() && !options.scopedFrame) {
         snapshot.totalMs = nowMs() - tStart;
         return snapshot;
     }
@@ -429,7 +446,8 @@ Snapshot VisionEngine::perceive(const PerceiveOptions& options) {
 
     // ---- 2. foreground window metadata ----
     platform::WindowInfo fg = platform::foregroundWindow();
-    if (impl_->selfExcludedHwnd && fg.hwnd == impl_->selfExcludedHwnd) {
+    if (options.scopedFrame && fg.hwnd != options.scopedHwnd) return {};
+    if (!options.scopedFrame && impl_->selfExcludedHwnd && fg.hwnd == impl_->selfExcludedHwnd) {
         // We are on screen ourselves: look through to the real application.
         if (impl_->hasLastRealForeground && impl_->lastRealForeground.hwnd) {
             fg = impl_->lastRealForeground;
@@ -452,15 +470,15 @@ Snapshot VisionEngine::perceive(const PerceiveOptions& options) {
         // keep as-is: bounds are desktop coordinates
     }
 
-    const bool wantOcr = options.wantOcr && config_.enableOcr && !options.quick;
+    const bool wantOcr = !frame.image.empty() && options.wantOcr && config_.enableOcr && !options.quick;
     const bool wantUia = options.wantUia && impl_->uiaAvailable;
-    const bool wantCv = options.wantCv && config_.enableCv && !options.quick;
+    const bool wantCv = !frame.image.empty() && options.wantCv && config_.enableCv && !options.quick;
 
     // ---- 2b. Launch the slow branches (OCR / CV) on worker threads while this
     // thread walks the accessibility tree. The three sources are independent and
     // together they dominate perception latency; running them in parallel takes
     // perceive() from ~sum(UIA+OCR+CV) down to ~max(UIA, OCR).
-    const bool frameUnchanged = impl_->hasCachedFrame && frame.seq == impl_->cachedFrameSeq;
+    const bool frameUnchanged = !options.scopedFrame && impl_->hasCachedFrame && frame.seq == impl_->cachedFrameSeq;
 
     struct CvAsyncResult {
         std::vector<cv::RectCandidate> rects;
@@ -569,6 +587,7 @@ Snapshot VisionEngine::perceive(const PerceiveOptions& options) {
         uopt.includeOffscreen = false;
         uopt.maxElements = 2500;
         uopt.targetHwnd = fg.hwnd;
+        uopt.bypassSnapshotCache = options.scopedFrame != nullptr;
         int n = uia_->refresh(uopt);
         snapshot.uiaMs = nowMs() - t0;
         const auto& uiaElems = uia_->elements();
@@ -594,8 +613,13 @@ Snapshot VisionEngine::perceive(const PerceiveOptions& options) {
         } else {
             impl_->slowUiaRefreshes = 0;
         }
-        impl_->cachedUia = snapshot.elements;
-        impl_->cachedUiaAtMs = nowMs();
+        if (!options.scopedFrame) {
+            impl_->cachedUia = snapshot.elements;
+            impl_->cachedUiaAtMs = nowMs();
+        } else {
+            // The UIA model has replaced its live element IDs; invalidate the old cache.
+            impl_->cachedUia.clear();
+        }
     }
 
     // ---- 3b. Win32 child windows: exact + near free, fills in when UIA is
@@ -633,12 +657,31 @@ Snapshot VisionEngine::perceive(const PerceiveOptions& options) {
                 }
             }
             snapshot.ocrLines = std::move(lines);
-            impl_->cachedOcr = snapshot.ocrLines;
-            impl_->cachedOcrAtMs = nowMs();
+            if (!options.scopedFrame) {
+                impl_->cachedOcr = snapshot.ocrLines;
+                impl_->cachedOcrAtMs = nowMs();
+            }
         }
         snapshot.ocrMs = ocr_->lastRecognizeMs();
         PC_LOGD(kTag, "ocr lines=%zu in %.1fms (crop=%d)", snapshot.ocrLines.size(), snapshot.ocrMs,
                 (int)!ocrCrop.empty());
+    }
+
+    // ---- 4b. Normalise UIA/Win32 coordinates into frame space ----
+    // This MUST run before the CV de-duplication below: overlapsAny() compares a CV box in
+    // frame pixels against element bounds, and UIA/Win32 elements still carry desktop pixels
+    // at this point. On the primary monitor the origin is (0,0) so the mismatch was invisible;
+    // on a secondary monitor or inside a ROI every control looked disjoint from its own
+    // contour, so CV boxes stacked on top of real controls and the resolver margin collapsed.
+    for (auto& e : snapshot.elements) {
+        if (e.source == ElementSource::Uia || e.source == ElementSource::Win32) {
+            e.bounds = RectI(e.screenBounds.x - snapshot.screenOrigin.x,
+                             e.screenBounds.y - snapshot.screenOrigin.y, e.screenBounds.w,
+                             e.screenBounds.h);
+        } else if (e.screenBounds.empty()) {
+            e.screenBounds = RectI(e.bounds.x + snapshot.screenOrigin.x,
+                                   e.bounds.y + snapshot.screenOrigin.y, e.bounds.w, e.bounds.h);
+        }
     }
 
     // ---- 5. CV: collect the worker result (rectangles + text lines) ----
@@ -682,26 +725,15 @@ Snapshot VisionEngine::perceive(const PerceiveOptions& options) {
         }
     }
 
-    // ---- 6. Normalise coordinates + ids ----
-    // UIA elements currently carry desktop coordinates in bounds; convert them
-    // to frame coordinates before reindex() recomputes screenBounds.
-    for (auto& e : snapshot.elements) {
-        if (e.source == ElementSource::Uia || e.source == ElementSource::Win32) {
-            e.bounds = RectI(e.screenBounds.x - snapshot.screenOrigin.x,
-                             e.screenBounds.y - snapshot.screenOrigin.y, e.screenBounds.w,
-                             e.screenBounds.h);
-        } else if (e.screenBounds.empty()) {
-            e.screenBounds = RectI(e.bounds.x + snapshot.screenOrigin.x,
-                                   e.bounds.y + snapshot.screenOrigin.y, e.bounds.w, e.bounds.h);
-        }
-    }
+    // ---- 6. ids ----
+    // Coordinates were already normalised in 4b; reindex() only fixes screenBounds and ids.
     snapshot.reindex();
 
     // ---- 8. bookkeeping ----
-    impl_->cachedFrameSeq = frame.seq;
-    impl_->hasCachedFrame = true;
     snapshot.totalMs = nowMs() - tStart;
-    {
+    if (!options.scopedFrame) {
+        impl_->cachedFrameSeq = frame.seq;
+        impl_->hasCachedFrame = true;
         std::lock_guard<std::mutex> lk(impl_->snapshotMutex);
         impl_->lastSnapshot = snapshot;
         impl_->recordTimings(snapshot);
@@ -788,7 +820,8 @@ std::string candidatesHint(const GroundResult& gr) {
 }  // namespace
 
 // Click an element from an existing snapshot.
-ActionResult VisionEngine::clickElement(const Snapshot& snapshot, int elementId) {
+ActionResult VisionEngine::clickElement(const Snapshot& snapshot, int elementId,
+                                        const PointI* preferPoint) {
     ActionResult result;
     const Element* element = snapshot.element(elementId);
     if (!element) {
@@ -797,11 +830,108 @@ ActionResult VisionEngine::clickElement(const Snapshot& snapshot, int elementId)
         result.observation = "元素 #" + std::to_string(elementId) + " 不存在";
         return result;
     }
+    // Injected input goes to the WINDOW that owns the point, while UIA can read elements
+    // through an overlapping popup. If the preferred point belongs to another window
+    // (typical: the app's own search overlay covers the row we want), the press is
+    // swallowed. Pick a point inside the element that really belongs to the perceived
+    // foreground window, or keep the original when none qualifies.
+    const auto pointOwner = [](PointI p) -> HWND {
+        POINT q{p.x, p.y};
+        HWND hit = WindowFromPoint(q);
+        return hit ? static_cast<HWND>(platform::rootWindow(hit)) : nullptr;
+    };
+    const HWND fgRoot = static_cast<HWND>(platform::rootWindow(GetForegroundWindow()));
+    PointI chosen = preferPoint ? *preferPoint : elementClickPoint(*element);
+    // Focus drift is normal on a busy desktop (another app pops up while the agent thinks).
+    // Make sure the element's own window is in front before pressing, otherwise the press
+    // goes to whoever grabbed the foreground.
+    if (!platform::InputGuard::dryRun() && element->pid > 0) {
+        DWORD fgPid = 0;
+        if (fgRoot) GetWindowThreadProcessId(fgRoot, &fgPid);
+        if (static_cast<int>(fgPid) != element->pid) {
+            const auto windows = platform::listWindows();
+            const platform::WindowInfo* targetWindow = nullptr;
+            for (const auto& w : windows) {
+                if (w.pid != element->pid || !w.visible) continue;
+                if (w.bounds.contains(chosen)) {
+                    targetWindow = &w;
+                    break;
+                }
+                if (!targetWindow || w.bounds.w * w.bounds.h > targetWindow->bounds.w * targetWindow->bounds.h)
+                    targetWindow = &w;
+            }
+            if (targetWindow) {
+                PC_LOGI(kTag, "[click] activating window \"%s\" (%p) before press, pid=%d",
+                        targetWindow->title.c_str(), targetWindow->hwnd, element->pid);
+                platform::activateWindow(targetWindow->hwnd);
+                sleepMs(220);
+            }
+        }
+    }
+    {
+        const RectI b = element->screenBounds;
+        // A point is only usable when it belongs to a window of the ELEMENT's own
+        // process. Anything else means some other app covers the control there and the
+        // press would go to that app (this actually happened: QQ rows were "clicked"
+        // while an Edge window sat on top).
+        const auto ownedByElement = [&](PointI p) {
+            const HWND owner = pointOwner(p);
+            if (!owner) return false;
+            if (element->pid <= 0) {
+                DWORD ownerPid = 0, fgPid = 0;
+                GetWindowThreadProcessId(owner, &ownerPid);
+                if (fgRoot) GetWindowThreadProcessId(fgRoot, &fgPid);
+                return ownerPid != 0 && ownerPid == fgPid;
+            }
+            DWORD pid = 0;
+            GetWindowThreadProcessId(owner, &pid);
+            return static_cast<int>(pid) == element->pid;
+        };
+        if (!b.empty() && !ownedByElement(chosen)) {
+            const int inset = std::min(6, std::max(1, b.w / 8));
+            // A tall/wide control can be covered only near its centre (a floating layer
+            // anchored at one side), so probe a small grid instead of a fixed handful.
+            std::vector<PointI> candidates = {PointI(b.x + inset, b.y + b.h / 2),
+                                              PointI(b.right() - inset, b.y + b.h / 2),
+                                              PointI(b.x + b.w / 2, b.y + inset),
+                                              PointI(b.x + inset, b.y + inset),
+                                              PointI(b.x + b.w / 2, b.y + b.h - inset),
+                                              PointI(b.right() - inset, b.y + b.h - inset),
+                                              PointI(b.x + b.w / 4, b.y + b.h / 2),
+                                              PointI(b.x + b.w * 3 / 4, b.y + b.h / 2),
+                                              PointI(b.x + b.w / 2, b.y + b.h * 3 / 4)};
+            bool found = false;
+            for (const PointI candidate : candidates) {
+                if (ownedByElement(candidate)) {
+                    chosen = candidate;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                const HWND owner = pointOwner(chosen);
+                DWORD ownerPid = 0;
+                if (owner) GetWindowThreadProcessId(owner, &ownerPid);
+                result.ok = false;
+                result.error = "target_window_covered";
+                result.observation =
+                    "目标控件 #" + std::to_string(elementId) + " \"" +
+                    (element->text.empty() ? element->value : element->text) +
+                    "\" 当前被其它窗口盖住（落点 (" + std::to_string(chosen.x) + "," +
+                    std::to_string(chosen.y) + ") 属于进程 " + std::to_string((int)ownerPid) +
+                    "，控件属于进程 " + std::to_string(element->pid) +
+                    "），未点击。请先 <activate title=\"…\"/> 把它的窗口提到最前，再重新观察后点击。";
+                result.action = ActionRecord{};
+                result.verified = false;
+                return result;
+            }
+        }
+    }
     ActionRecord rec;
     rec.kind = ActionRecord::Click;
     rec.elementId = elementId;
     rec.region = element->screenBounds;
-    rec.screenPoint = element->screenBounds.center();
+    rec.screenPoint = chosen;
     rec.startedMs = nowMs();
 
     const bool dryRun = platform::InputGuard::dryRun();
@@ -812,6 +942,10 @@ ActionResult VisionEngine::clickElement(const Snapshot& snapshot, int elementId)
     impl_->lastActionDone = true;
 
     bool executed = false;
+    // Move keyboard focus to the element first: an Electron surface ignores injected
+    // clicks/keys for a control that does not own focus (QQ search rows did exactly
+    // that — the click was dispatched and nothing reacted).
+    if (!dryRun && impl_->uiaAvailable && element->source == ElementSource::Uia) uia_->setFocus(elementId);
     if (!dryRun) {
         // Prefer the accessibility pattern: no coordinates, cannot miss.
         if (impl_->uiaAvailable && element->source == ElementSource::Uia &&
@@ -823,6 +957,8 @@ ActionResult VisionEngine::clickElement(const Snapshot& snapshot, int elementId)
         }
         if (!executed) {
             PointI c = rec.screenPoint;
+            PC_LOGI(kTag, "[click] element=#%d point=(%d,%d) owner=%p fgRoot=%p", elementId, c.x, c.y,
+                    (void*)pointOwner(c), (void*)fgRoot);
             platform::mouseClickSmooth(c.x, c.y, platform::MouseButton::Left, 1, 40);
             executed = true;
         }
@@ -889,7 +1025,7 @@ ActionResult VisionEngine::click(const std::string& target, int count, Role role
             geo.action.kind = ActionRecord::Click;
             geo.action.elementId = cand.element.id;
             geo.action.region = cand.element.screenBounds;
-            geo.action.screenPoint = cand.element.screenBounds.center();
+            geo.action.screenPoint = elementClickPoint(cand.element);
             geo.action.startedMs = nowMs();
             const Element target = cand.element;
             {
@@ -898,19 +1034,23 @@ ActionResult VisionEngine::click(const std::string& target, int count, Role role
                 impl_->lastElementId = target.id;
                 impl_->lastActionDone = true;
                 if (!platform::InputGuard::dryRun()) {
+                    // Electron windows (QQ, VS Code, Teams) drop synthesized clicks and
+                    // keys unless the element itself holds focus; UIA SetFocus is the
+                    // documented way to move focus without touching the mouse.
+                    if (impl_->uiaAvailable && target.source == ElementSource::Uia) uia_->setFocus(target.id);
                     if (impl_->uiaAvailable && target.source == ElementSource::Uia &&
                         (target.caps & CapInvoke)) {
                         if (!uia_->invoke(target.id)) {
-                            const PointI c = target.screenBounds.center();
+                            const PointI c = elementClickPoint(target);
                             platform::mouseClickSmooth(c.x, c.y, platform::MouseButton::Left, 1, 40);
                         }
                     } else {
-                        const PointI c = target.screenBounds.center();
+                        const PointI c = elementClickPoint(target);
                         platform::mouseClickSmooth(c.x, c.y, platform::MouseButton::Left, 1, 40);
                     }
                 } else {
                     PC_LOGI(kTag, "[dryRun] click candidate #%d @(%d,%d)", target.id,
-                            target.screenBounds.center().x, target.screenBounds.center().y);
+                            elementClickPoint(target).x, elementClickPoint(target).y);
                 }
                 geo.action.durationMs = nowMs() - geo.action.startedMs;
                 geo.ok = true;
@@ -980,6 +1120,17 @@ ActionResult VisionEngine::clickPoint(const PointI& screenPoint, int count) {
     if (dryRun) {
         PC_LOGI(kTag, "[dryRun] click point (%d,%d)", screenPoint.x, screenPoint.y);
     } else {
+        // Field diagnostics: prove where the press really goes. A click that lands on a
+        // different window than the one we perceive is the difference between "UI ignored
+        // me" and "we clicked somebody else's window".
+        {
+            POINT probe{screenPoint.x, screenPoint.y};
+            HWND owner = WindowFromPoint(probe);
+            HWND ownerRoot = owner ? static_cast<HWND>(platform::rootWindow(owner)) : nullptr;
+            PC_LOGI(kTag, "[click] point=(%d,%d) owner=%p ownerRoot=%p fg=%p", screenPoint.x,
+                    screenPoint.y, (void*)owner, (void*)ownerRoot,
+                    (void*)platform::rootWindow(GetForegroundWindow()));
+        }
         platform::mouseClickSmooth(screenPoint.x, screenPoint.y, platform::MouseButton::Left, count, 40);
     }
     rec.durationMs = nowMs() - rec.startedMs;
@@ -1023,7 +1174,7 @@ ActionResult VisionEngine::rightClick(const std::string& target) {
     }
     const Element& e = gr.candidates[0].element;
     const bool dryRun = platform::InputGuard::dryRun();
-    PointI c = e.screenBounds.center();
+    PointI c = elementClickPoint(e);
     {
         std::lock_guard<std::recursive_mutex> lock(impl_->perceiveMutex);
         impl_->lastBefore = perceiveQuick();
@@ -1050,9 +1201,19 @@ ActionResult VisionEngine::typeText(const std::string& target, const std::string
     // all. With an explicit target, typing into whatever happens to be focused
     // would silently write into a different application (real bug we hit).
     const Element* targetElement = nullptr;
-    if (!gr.candidates.empty()) {
-        targetElement = &gr.candidates[0].element;
-        if (targetElement->screenBounds.empty()) targetElement = nullptr;
+    if (!target.empty() && !gr.candidates.empty()) {
+        // Prefer an actual text field: typing is only meaningful there. The old code took
+        // candidates[0] unconditionally, so an ambiguous match (gr.found == false, margin
+        // below the resolver threshold) or a STATIC label next to the field became the click
+        // target and the keystrokes landed wherever focus happened to be.
+        for (const auto& cand : gr.candidates) {
+            if (cand.element.textInput() && !cand.element.screenBounds.empty()) {
+                targetElement = &cand.element;
+                break;
+            }
+        }
+        if (!targetElement && gr.found && !gr.candidates.front().element.screenBounds.empty())
+            targetElement = &gr.candidates.front().element;
     } else if (target.empty()) {
         for (const auto& e : snapshot.elements) {
             if (e.focused && e.textInput()) {
@@ -1065,27 +1226,71 @@ ActionResult VisionEngine::typeText(const std::string& target, const std::string
         ActionResult r;
         r.ok = false;
         r.error = "未找到目标输入框: " + target;
-        r.observation = "没有在当前前台窗口里找到输入目标「" + target +
-                        "」；为安全起见没有向当前焦点窗口输入任何字符。";
+        std::string hint = "没有在当前前台窗口里找到可输入的「" + target + "」";
+        if (!gr.candidates.empty()) {
+            const auto& best = gr.candidates.front();
+            hint += "（最接近的是 " + (best.element.text.empty() ? best.element.value
+                                                                 : best.element.text) +
+                    "，但不确定或不可输入）";
+        }
+        r.observation = hint + "；为安全起见没有向当前焦点窗口输入任何字符。";
         return r;
     }
 
     // Robust path: set the value through the accessibility pattern. It works even
     // when the window is not focused and cannot leak keystrokes into other apps.
+    // Exception: ValuePattern.SetValue REPLACES the whole box, so a document editor
+    // (Notepad's multi-line edit, a chat composer) would lose everything typed before.
+    // Those targets are typed at the cursor instead.
+    const bool documentEditor = targetElement && targetElement->textInput() &&
+                                targetElement->screenBounds.h >= 60;
+    // Electron/Chromium surfaces (QQ NT, VS Code, WeChat 4) keep their own DOM state:
+    // ValuePattern.SetValue updates the accessibility value but NOT what the page
+    // renders or submits, so the text silently never appears. Those must be typed.
+    const auto fgInfo = platform::foregroundWindow();
+    std::string fgProc = fgInfo.processName;
+    for (auto& ch : fgProc) ch = (char)tolower((unsigned char)ch);
+    static const char* kElectronProcs[] = {"qq.exe",  "wechat.exe", "weixin.exe", "code.exe", "msedge.exe",
+                                          "chrome.exe", "telegram.exe", "slack.exe", "discord.exe"};
+    bool electronProc = false;
+    for (const char* name : kElectronProcs)
+        if (fgProc == name) { electronProc = true; break; }
+    // The foreground window may belong to something else entirely while the target
+    // element lives in an Electron app — judge by the element's own process too.
+    if (!electronProc && targetElement && targetElement->pid > 0) {
+        std::string targetProc = platform::processNameOfPid((uint32_t)targetElement->pid);
+        for (auto& ch : targetProc) ch = (char)tolower((unsigned char)ch);
+        for (const char* name : kElectronProcs)
+            if (targetProc == name) { electronProc = true; break; }
+    }
+    const bool electronSurface =
+        electronProc || fgInfo.className.find("Chrome_WidgetWin") != std::string::npos ||
+        fgInfo.className.find("Electron") != std::string::npos ||
+        (targetElement && targetElement->className.find("Chrome_WidgetWin") != std::string::npos);
     const bool dryRunNow = platform::InputGuard::dryRun();
-    if (!dryRunNow && targetElement && impl_->uiaAvailable &&
+    if (!dryRunNow && targetElement && impl_->uiaAvailable && !electronSurface &&
         targetElement->source == ElementSource::Uia && (targetElement->caps & CapSetValue) &&
-        !utf8.empty() && utf8.size() < 2000) {
+        !utf8.empty() && utf8.size() < 2000 && !documentEditor) {
         if (uia_->setValue(targetElement->id, utf8)) {
             std::string current;
             ActionResult r;
             r.ok = true;
             r.used = gr.candidates[0];
+            const bool masked = targetElement->password;
             if (uia_->getValue(targetElement->id, current)) {
-                r.observation = "已通过 UIA 设置输入框值（回读长度 " + std::to_string(current.size()) + "）";
-                r.verified = current.find(utf8) != std::string::npos;
-                if (r.verified) r.verification.status = VerifyStatus::Success;
-                r.verification.summary = r.observation;
+                if (masked && current.empty()) {
+                    // A password box reports nothing back; emptiness is expected and
+                    // must not be reported as a failed verification.
+                    r.observation = "已通过 UIA 设置输入框值（密码框不回读明文，按设置成功处理，不必重复输入）";
+                    r.verified = true;
+                    r.verification.status = VerifyStatus::Success;
+                    r.verification.summary = r.observation;
+                } else {
+                    r.observation = "已通过 UIA 设置输入框值（回读长度 " + std::to_string(current.size()) + "）";
+                    r.verified = current.find(utf8) != std::string::npos;
+                    if (r.verified) r.verification.status = VerifyStatus::Success;
+                    r.verification.summary = r.observation;
+                }
             } else {
                 r.observation = "已通过 UIA 设置输入框值";
                 r.verified = true;
@@ -1104,6 +1309,51 @@ ActionResult VisionEngine::typeText(const std::string& target, const std::string
     }
 
     const bool dryRun = platform::InputGuard::dryRun();
+    // Real keystrokes land in whatever window owns the focus. If the target control's
+    // own window is not in front, our click and the characters would go to a different
+    // application (we really did type into Explorer's search box once). Bring the right
+    // window forward, and refuse rather than guess when that is impossible.
+    if (!dryRun && targetElement && targetElement->pid > 0) {
+        const auto fg = platform::foregroundWindow();
+        DWORD fgPid = 0;
+        if (fg.hwnd) GetWindowThreadProcessId(static_cast<HWND>(fg.hwnd), &fgPid);
+        if (!fg.hwnd || (int)fgPid != targetElement->pid) {
+            const PointI want = elementClickPoint(*targetElement);
+            POINT pt{want.x, want.y};
+            HWND hit = WindowFromPoint(pt);
+            HWND hitRoot = hit ? static_cast<HWND>(platform::rootWindow(hit)) : nullptr;
+            DWORD hitPid = 0;
+            if (hitRoot) GetWindowThreadProcessId(hitRoot, &hitPid);
+            if (!hitRoot || (int)hitPid != targetElement->pid) {
+                hitRoot = nullptr;
+                const platform::WindowInfo* bestWin = nullptr;
+                for (const auto& w : platform::listWindows()) {
+                    if (!w.visible || w.pid != targetElement->pid) continue;
+                    if (w.bounds.contains(want) || !bestWin ||
+                        w.bounds.w * w.bounds.h > bestWin->bounds.w * bestWin->bounds.h)
+                        bestWin = &w;
+                }
+                if (bestWin) hitRoot = static_cast<HWND>(bestWin->hwnd);
+            }
+            if (hitRoot) {
+                platform::activateWindow(hitRoot);
+                sleepMs(240);
+                const auto fg2 = platform::foregroundWindow();
+                DWORD fg2Pid = 0;
+                if (fg2.hwnd) GetWindowThreadProcessId(static_cast<HWND>(fg2.hwnd), &fg2Pid);
+                if (fg2.hwnd && (int)fg2Pid != targetElement->pid) hitRoot = nullptr;
+            }
+            if (!hitRoot) {
+                ActionResult r;
+                r.ok = false;
+                r.error = "target_window_not_foreground";
+                r.observation = "目标输入框所在窗口当前不在前台（前台是别的程序），"
+                                "为安全起见没有输入任何字符。请先 <activate title=\"…\"/> 把目标窗口提到最前。";
+                return r;
+            }
+        }
+    }
+
     {
         std::lock_guard<std::recursive_mutex> lock(impl_->perceiveMutex);
         impl_->lastBefore = snapshot;
@@ -1119,14 +1369,12 @@ ActionResult VisionEngine::typeText(const std::string& target, const std::string
                 // clearing via pattern first
                 uia_->setValue(targetElement->id, "");
             } else if (!dryRun) {
-                platform::mouseClickSmooth(targetElement->screenBounds.center().x,
-                                           targetElement->screenBounds.center().y,
-                                           platform::MouseButton::Left, 1, 30);
+                const PointI focusAt = elementClickPoint(*targetElement);
+                platform::mouseClickSmooth(focusAt.x, focusAt.y, platform::MouseButton::Left, 1, 30);
             }
         } else if (!dryRun) {
-            platform::mouseClickSmooth(targetElement->screenBounds.center().x,
-                                       targetElement->screenBounds.center().y,
-                                       platform::MouseButton::Left, 1, 30);
+            const PointI focusAt = elementClickPoint(*targetElement);
+            platform::mouseClickSmooth(focusAt.x, focusAt.y, platform::MouseButton::Left, 1, 30);
         }
         if (clearFirst && !dryRun) {
             platform::keyPressCombo("ctrl+a");
@@ -1232,7 +1480,7 @@ ActionResult VisionEngine::scroll(const std::string& target, int verticalTicks) 
         gr = findIn(snapshot, target);
         if (!gr.candidates.empty()) element = &gr.candidates[0].element;
     }
-    PointI at = element ? element->screenBounds.center() : PointI(snapshot.screenW / 2, snapshot.screenH / 2);
+    PointI at = element ? elementClickPoint(*element) : PointI(snapshot.screenW / 2, snapshot.screenH / 2);
     {
         std::lock_guard<std::recursive_mutex> lock(impl_->perceiveMutex);
         if (impl_->lastBefore.frame.empty()) impl_->lastBefore = snapshot;
@@ -1262,7 +1510,7 @@ ActionResult VisionEngine::hover(const std::string& target) {
         return result;
     }
     const Element& e = gr.candidates[0].element;
-    PointI c = e.screenBounds.center();
+    PointI c = elementClickPoint(e);
     if (!platform::InputGuard::dryRun()) platform::mouseMoveAbs(c.x, c.y);
     result.ok = true;
     result.used = gr.candidates[0];

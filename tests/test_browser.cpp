@@ -30,6 +30,29 @@ PC_TEST(browser, helpers) {
 
 static bool browserAvailable() { return !Browser::findInstalledBrowser().empty(); }
 
+namespace {
+
+constexpr DWORD kBrowserShutdownTimeoutMs = 10000;
+
+// Pin the launched browser's process object *before* driving shutdown. Windows
+// keeps a PID resolvable until the process object is torn down, so calling
+// OpenProcess() right after close() is racy (and a fast PID reuse could even open
+// an unrelated process). A pinned handle observes exactly the process we launched
+// and can be waited on until it is signaled.
+HANDLE pinBrowserProcess(int pid, DWORD* openError) {
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h && openError) *openError = GetLastError();
+    return h;
+}
+
+// True only once the pinned process object is signaled (fully exited). A timeout
+// means the browser leaked or shutdown is stuck: fail instead of masking it.
+bool waitForPinnedExit(HANDLE process, DWORD timeoutMs) {
+    return WaitForSingleObject(process, timeoutMs) == WAIT_OBJECT_0;
+}
+
+}  // namespace
+
 PC_TEST(browser, live_dom_navigate_snapshot_click_type) {
     if (!browserAvailable()) {
         printf("  [SKIP] 未安装 Edge/Chrome\n");
@@ -74,12 +97,27 @@ PC_TEST(browser, live_dom_navigate_snapshot_click_type) {
 
     const int pid = browser.pid();
     PC_CHECK(pid > 0);
+    DWORD pinError = ERROR_SUCCESS;
+    HANDLE process = pinBrowserProcess(pid, &pinError);
+    // "No such process" is the only acceptable failure to pin (it had already
+    // exited); access-denied or other errors must fail rather than skip the check.
+    PC_CHECK(process != nullptr || pinError == ERROR_INVALID_PARAMETER);
+
     browser.close();
     PC_CHECK(!browser.running());
-    // Process should be gone (kill + wait). OpenProcess fails when the PID vanished.
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
-    PC_CHECK(h == nullptr);
-    if (h) CloseHandle(h);
+    // Verify the pinned browser process is signaled instead of polling
+    // OpenProcess() for absence, which races with asynchronous TerminateProcess /
+    // taskkill and process-object teardown.
+    if (process) {
+        const bool exited = waitForPinnedExit(process, kBrowserShutdownTimeoutMs);
+        if (!exited)
+            printf("  [FAIL] browser pid %d still alive >%lums after close()\n", pid,
+                   (unsigned long)kBrowserShutdownTimeoutMs);
+        PC_CHECK(exited);
+        CloseHandle(process);
+    } else {
+        printf("  [INFO] browser pid %d had already exited before close()\n", pid);
+    }
 }
 
 PC_TEST(browser, live_search_structure_optional) {

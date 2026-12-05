@@ -11,3 +11,6 @@ route  chat cheap
 # 选项
 option max_steps 60
 option shot_width 1280
+# 权限档: read-only | workspace | full | auto（默认 auto）
+# 档位只决定哪些动作会先询问，不会让任何工具消失
+option permission_mode auto

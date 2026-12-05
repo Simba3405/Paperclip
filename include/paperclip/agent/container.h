@@ -71,6 +71,9 @@ public:
     // their own). Leave unset for normal remote-model operation.
     void setChatHook(AgentRuntime::ChatFn fn) { chatHook_ = std::move(fn); }
     void setAskHook(AgentRuntime::AskFn fn) { askHook_ = std::move(fn); }
+    // Permission requests reach the same front-end dialog as the lead's own calls, so a
+    // sub-agent that needs shell access asks the operator instead of failing silently.
+    void setPermissionAskHook(AgentRuntime::PermissionAskFn fn) { permissionAskHook_ = std::move(fn); }
 
     // 0 = unlimited (default; the model decides how many agents a task needs).
     void setMaxSubAgents(int n) { maxSubAgents_ = n; }
@@ -85,6 +88,7 @@ private:
     AgentBus bus_;
     AgentRuntime::ChatFn chatHook_;
     AgentRuntime::AskFn askHook_;
+    AgentRuntime::PermissionAskFn permissionAskHook_;
     mutable std::mutex mutex_;
     std::mutex screenMutex_;
     std::map<std::string, std::shared_ptr<Entry>> agents_;

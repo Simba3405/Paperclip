@@ -162,6 +162,11 @@ public:
     bool loadJson(const std::string& path);
     // Load "Public/config.txt" then optional "Public/config.json" relative to app dir.
     bool loadDefault();
+    // Apply the v1 "option <key> <value>" lines stored by loadText() into the typed
+    // sections (max_steps, max_minutes, shot_width, cv/uia/ocr ...). Every loader that
+    // uses config.txt must call this: ConfigStore::load() used to skip it, so editing
+    // "option max_steps" in config.txt silently did nothing.
+    void applyTextOptions();
 
     // --- models / routing (v1 semantics kept for compatibility) ---
     // Priority: explicit tier binding -> task policy (advanced/routine when enabled and keyed) -> legacy route.
@@ -205,6 +210,22 @@ public:
     // routable; optional out map: legacy model alias -> (providerId, modelId).
     void mergeLegacyProviders(
         std::map<std::string, std::pair<std::string, std::string>>* aliasesOut = nullptr);
+    // Legacy config.txt "text/vision" rows are re-merged on *every* load, so a user
+    // who deletes the derived provider (Settings -> API) would get it straight back
+    // after the next reload/save. Deleting one records it here (persisted as the
+    // "legacy_providers_dismissed" option) and mergeLegacyProviders() skips it.
+    void suppressLegacyProvider(const std::string& id);
+    bool isLegacyProviderSuppressed(const std::string& id) const;
+    // Providers the user deleted from Settings -> API (derived from config.txt rows).
+    // Persisted as the "legacy_providers_dismissed" option (comma separated ids).
+    std::vector<std::string> dismissedLegacyProviders() const;
+    // Routes saved as "p:<provider>:<model>" by an earlier build must survive the
+    // provider going away (deleted, or no longer merged because its config.txt key is
+    // a placeholder): rewrite them to the equivalent legacy alias. Called after load.
+    void repairDanglingRoutes();
+    // Placeholder keys shipped in config.txt examples ("sk-填这里", "your-key", CJK
+    // text) must never be treated as a configured credential.
+    static bool isPlaceholderApiKey(const std::string& key);
     // Hide legacy config.txt model aliases that were merged into providers (they stay
     // callable through routes, but must not show as duplicate model entries).
     void hideLegacyModels(const std::set<std::string>& aliases) {

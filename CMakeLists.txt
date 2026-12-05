@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(paperclip VERSION 0.4.1 LANGUAGES C CXX)
+project(paperclip VERSION 0.5.0 LANGUAGES C CXX)
 
 # Windows resources: app icon + version info (windres)
 enable_language(RC)
@@ -187,17 +187,33 @@ target_sources(paperclip_studio PRIVATE ${PC_BRANDING_RC})
 endif()
 
 if(PC_BUILD_QT_STUDIO)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
     qt_add_executable(paperclip_qt_studio WIN32 apps/paperclip_qt_studio.cpp
         src/qt_studio/workspace_panel.cpp
         src/qt_studio/settings_panel.cpp
         src/qt_studio/session_panel.cpp
         src/qt_studio/diagnostics_panel.cpp
         src/qt_studio/team_panel.cpp
-        src/qt_studio/vision_panel.cpp ${PC_BRANDING_RC})
+        src/qt_studio/vision_panel.cpp
+        src/qt_studio/run_overlay.cpp
+        src/qt_studio/paper_theme.cpp
+    src/qt_studio/i18n.cpp
+    src/qt_studio/interaction_extras.cpp
+    src/qt_studio/markdown_render.cpp
+        src/qt_studio/run_insights.cpp
+        src/qt_studio/image_attachments.cpp
+        src/qt_studio/paper_office_panel.cpp ${PC_BRANDING_RC})
+    qt_add_resources(paperclip_qt_studio paper_brand
+        PREFIX "/paperclip" BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding"
+        FILES assets/branding/logo_256.png)
     target_include_directories(paperclip_qt_studio PRIVATE src src/qt_studio)
-    target_link_libraries(paperclip_qt_studio PRIVATE Qt6::Widgets pc_agent)
+    target_link_libraries(paperclip_qt_studio PRIVATE Qt6::Widgets Qt6::Network pc_agent dwmapi)
     add_dependencies(paperclip_qt_studio paperclip)
+
+    add_executable(probe_qt_run_overlay EXCLUDE_FROM_ALL
+        tests/probes/probe_qt_run_overlay.cpp src/qt_studio/run_overlay.cpp)
+    target_include_directories(probe_qt_run_overlay PRIVATE src/qt_studio)
+    target_link_libraries(probe_qt_run_overlay PRIVATE Qt6::Widgets user32 gdi32 dwmapi)
 endif()
 
 # ---------------------------------------------------------------- probes
@@ -225,6 +241,20 @@ target_link_libraries(probe_sense PRIVATE pc_vision)
 
 add_executable(probe_ground tests/probes/probe_ground.cpp)
 target_link_libraries(probe_ground PRIVATE pc_vision)
+
+# Quantitative box-accuracy benchmark against the Win32 fixture app.
+add_executable(probe_box_accuracy tests/probes/probe_box_accuracy.cpp)
+target_link_libraries(probe_box_accuracy PRIVATE pc_vision pc_platform)
+add_dependencies(probe_box_accuracy paperclip_uitarget)
+
+# Overlay noise regression: the vision workbench must never paint hundreds of stray CV boxes.
+add_executable(probe_overlay_noise tests/probes/probe_overlay_noise.cpp src/qt_studio/vision_panel.cpp src/qt_studio/i18n.cpp)
+target_include_directories(probe_overlay_noise PRIVATE src)
+target_link_libraries(probe_overlay_noise PRIVATE Qt6::Widgets pc_vision)
+
+# Window inventory: does the product see a window that really exists on the desktop?
+add_executable(probe_windows tests/probes/probe_windows.cpp)
+target_link_libraries(probe_windows PRIVATE pc_platform)
 
 # Vision-language model query layer (multimodal screen crops).
 add_executable(probe_vlm tests/probes/probe_vlm.cpp)
@@ -306,12 +336,15 @@ add_custom_command(TARGET paperclip_doctor POST_BUILD
         ${CMAKE_SOURCE_DIR}/third_party/curl/lib/libcurl-x64.dll
         $<TARGET_FILE_DIR:paperclip_doctor>)
 
-# Copy config/public assets next to the binaries on first build.
+# Seed config/public assets next to the binaries on first build only.
+# Never clobber an existing Public/config.txt: the build tree copy holds the user's
+# keys / routes / options, and the old copy_if_different wiped it on every relink.
 foreach(asset_file Public/config.txt Public/config.txt.example)
     if(EXISTS ${CMAKE_SOURCE_DIR}/${asset_file})
         add_custom_command(TARGET paperclip POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                ${CMAKE_SOURCE_DIR}/${asset_file}
-                ${CMAKE_BINARY_DIR}/bin/${asset_file})
+            COMMAND ${CMAKE_COMMAND}
+                -DSRC=${CMAKE_SOURCE_DIR}/${asset_file}
+                -DDST=${CMAKE_BINARY_DIR}/bin/${asset_file}
+                -P ${CMAKE_SOURCE_DIR}/cmake/seed_asset.cmake)
     endif()
 endforeach()

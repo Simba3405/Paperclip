@@ -1,7 +1,0 @@
-D:\paperclip_project\paperclip\build\bin\paperclip.exe
---dry-run
---max-steps
-8
-点击当前窗口里的“保存”按钮（dry-run，只验证规划与工具调用）
-cwd=D:\paperclip_project\paperclip\tests\e2e\_runs\02_see_click_done
-config_strategy=swap build/bin/Public/config.txt

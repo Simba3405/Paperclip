@@ -9,11 +9,19 @@ namespace pc {
 
 class HistoryArchive;
 
+// One user-supplied image attached to a chat turn. Studio sends these as a
+// one-shot batch; screenshots keep using the legacy imageBase64 field below.
+struct ChatImage {
+    std::string base64;              // canonical padded base64
+    std::string mime = "image/png";
+};
+
 struct ChatMessage {
     std::string role;            // "system" | "user" | "assistant" | "tool"
     std::string text;
     std::string imageBase64;     // optional PNG payload for multimodal turns
     std::string imageMime = "image/png";
+    std::vector<ChatImage> images;  // extra user evidence; first request only
     bool keepAlways = false;     // never compacted (system prompt, goal)
     bool historyDigest = false;  // one replaceable digest of discarded evidence
 

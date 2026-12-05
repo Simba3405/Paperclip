@@ -1,0 +1,102 @@
+# Paperclip v0.5.0
+
+Windows 10/11 x64 版本，默认前端为 Qt 6 Studio。标准包提供便携目录和 Inno Setup 安装包。
+
+## 权限模型：四档 + 弹窗申请
+
+这一版把「权限」从「按运行模式互斥」改成「按动作类别放行」。旧版选择命令行 / 开发工作流后，点击、打字、
+屏幕观察这些工具会被直接从注册表里剔除，于是同一个任务里「先跑命令再点一下界面」做不到；现在运行模式只
+决定**这些动作要不要先问你**，工具本身始终在。
+
+档位（Studio 权限按钮四选一，CLI `--permission`）：
+
+| 档位 | 直接执行 | 先询问 |
+|---|---|---|
+| 只读 `read-only` | 观察屏幕、读文件、联网 | 写文件、命令、桌面动作 |
+| 工作区内 `workspace` | 上面全部 + 工作区内的写入 | 命令、桌面动作、工作区之外的写入 |
+| 自动审查 `auto`（默认） | 上面全部 + 桌面动作 | 命令、工作区之外的写入 |
+| 完全权限 `full` | 全部 | 无 |
+
+- 被询问时 Studio 弹出「拒绝 / 允许一次 / 一直允许」的对话框，对话框写明**具体目标**（例如
+  `写入文件 · write → D:\Projects\Snake\main.cpp`）和当前档位；CLI 打印同样的三选一。
+- 「一直允许」只在本进程内有效，不写配置文件；切换工作区或开始下一次运行会回到默认档，
+  所以一次放宽不会带到下一次任务。
+- 子 Agent 与主 Agent 共用同一个授权通道，子 Agent 缺权限时弹的是同一个框，而不是失败退出。
+- `--dry-run` 下不弹框（不会有动作真的执行）；确实没有审批通道时明确拒绝并在结果里说明原因。
+
+配置：
+
+```ini
+option permission_mode auto       # read-only | workspace | full | auto
+```
+
+旧的 `allow_ui / allow_shell / allow_file_write / require_approval_*` 仍然有效，含义变为**附加限制**：
+它们只会让事情更严，不会被档位放宽。`--allow-workspace-write` 保留为 `--permission workspace` 的旧写法。
+
+## 深色标题栏：属性设了不等于画了
+
+旧版在深色主题下给主窗口调用 `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)` 就结束了，但那个调用
+返回成功并不代表标题栏会变暗——Windows 在窗口已经上屏之后不会为这条记录重画非客户区。实测同一段代码的
+标题栏灰度是 232（浅色）。现在：
+
+- 对已经可见的窗口（主题热切换、系统深浅色变化、之后新开的对话框），做一次非客户区重建
+  （`GWL_STYLE` 去 `WS_CAPTION` → `SWP_FRAMECHANGED` → 恢复 → 再 `SWP_FRAMECHANGED`），这是探针里唯一
+  「有效且不闪」的做法（hide/show 会闪，`WM_NCACTIVATE` 往返会被下一次激活覆盖，单次 frame-change 不可靠）；
+- 用一个事件过滤器接住之后创建的顶层窗口，设置窗 / `QMessageBox` / `QFileDialog` 都跟随主题；无边框浮层跳过；
+- 「这个色号的帧已经画出来了」这条记录只在窗口**可见时重建完**才写下。早先版本在窗口还隐藏时就写下记录，
+  随后的 `Show` 便认为已经对了而跳过重建，主窗口于是永久顶着浅色标题栏（实测同一轮里设置窗深色
+  `dialogDark=43`、主窗口浅色 `mainDark=244`）。
+
+结果：深色主窗口标题栏灰度 **3**、浅色 **242**，对话框 **2 / 242**（修复前 232；窗口失焦时深色帧读到
+40-50，两种都在阈值内）。
+
+新增回归 `SMOKE_DARK_FRAMES`：旧的 `SMOKE_DARK_SURFACES` / `SMOKE_DIALOG_SURFACES` 用 `widget->grab()`
+只渲染客户区、**抓不到标题栏**，所以标题栏一直浅色而断言全绿；新断言量窗口自己的非客户区
+（`PrintWindow(PW_RENDERFULLCONTENT)` 抓 caption 条带给灰度均值——**不能用屏幕 `BitBlt`**，桌面被别的
+窗口压住时会量到别人的浅色窗口，实测深色读出 181/249）。主窗口与真开的设置窗各测深浅两轮，深色要求 < 100、
+浅色要求 > 180，且要求差值 ≥ 80（深色帧在失焦时是 40-50，只有差值才抓得住「属性记了但没重画」）。
+这条断言只判「能测量的窗口」：窗口被最小化时先 `showNormal()` 并等最多 1s 到 `isExposed()`，
+仍测不到就报 `SMOKE_DARK_FRAMES skipped_not_composited`、判为通过（最小化窗口的 `GetWindowRect`
+是 -32000 的图标矩形，压根没有 caption 条带，那不是主题回归；而「属性记了但没重画」的窗口是可测量的，
+读到 230 左右的浅色，照样会被断言抓住）。
+
+## 开源
+
+- 仓库以 **MIT** 协议发布（`LICENSE`，版权人 `Paperclip contributors`）；第三方组件许可见
+  `THIRD_PARTY_NOTICES.md`，其中 Qt 6 是动态链接的 LGPL-3.0，随包分发的 DLL 必须保持可替换。
+- 新增 `CONTRIBUTING.md`：环境要求、四条合并门槛（构建 / `pc_tests` / `--selftest` / `--smoke`）、
+  代码约定与安全改动要求。
+- 仓库整理：删掉历次临时构建目录与运行产物（`build-*`、`dist`、`_smoke`、`tests/e2e/_runs`、
+  恢复期的脚本与日志），`.gitignore` / `.gitattributes` 重写，源码与文档里的本机绝对路径
+  （开发机上的仓库目录、用户主目录名）全部改成相对写法或环境变量，
+  测试里的一条真实 API Key 换成合成值。
+
+## 修复
+
+- `permissions.cpp`：`pathInsideWorkspace()` 原来按**进程 cwd** 解析相对路径 target，而工作区来自
+  `--workspace DIR`，于是每个相对写入都被判成「写到工作区之外」而 `policy_denied`。现在相对路径
+  先拼到工作区再解析。
+- `check` 工具不再归入 shell 权限：它只做 JSON / Python 语法校验（`.py` 走工具自带的固定解释器脚本），
+  不执行项目代码，之前会让编码工作流在无审批通道时直接失败。
+- 编码模式下「越界路径 / 参数非法」这类结构性拒绝先于权限提问，不再给用户一个答了也没用的弹窗；
+  `build` / `test` 不再被弹两次确认。
+- Studio 右侧工具面板的开关按钮初始态与实际可见性不一致，导致 `--smoke` 的 `inspector close`
+  断言失败；两处「点开关 → 验证 → 再点回来」的检查改为记录进入态后恢复，不再依赖被检查代码
+  是否顺手改了开关。
+
+## 其它
+
+- 新增离线回归：档位别名与路径边界（`permission_mode_names_round_trip`）、逐档询问行为
+  （`permission_modes_decide_ask_instead_of_hiding`）、运行模式不再隐藏工具（`run_mode_no_longer_hides_tools`）、
+  开发模式提示词不暗示禁用 UI 工具（`coding_mode_prompt_does_not_forbid_ui_tools`）。
+- `pc_tests`：254 用例 / 2911 断言全绿；CLI `--selftest` 143 项全绿；Studio `--smoke` 全绿（含权限档路由与
+  深色标题栏断言）。
+- 「开发任务 / 命令行开发模式」**不禁用** UI 与命令行工具：`click`/`type`/`key`/`see`/`run` 仍在工具清单里，
+  只是默认不主动用、按权限档询问。之前提示词写成「只使用授权项目目录的开发工具」，读起来像禁用，已改写。
+- 交付物：`Paperclip-0.5.0-Setup.exe` 24,394,035 B（sha256 `15BD9989…34E8BAF`）；便携包
+  `paperclip-0.5.0-20261204-portable.zip` 36,613,201 B（sha256 `796E87ED…8726FBC`），解压后 `自检.cmd`
+  exit 0。安装包管线 `INSTALLER_PIPELINE_OK`，五步 8.4s / 27.8s / 5.8s / 91.3s / 2.6s。
+- 安装向导恢复「选择目标位置」页（`DisableDirPage=no`），可以装到别的盘/目录；静默安装仍装到默认位置，
+  换目录用 `/DIR="..."`。
+- 老 ImGui Studio（`src/studio/`）已被废弃，本版不再维护它的界面；它保留的只有权限审批弹窗。
+

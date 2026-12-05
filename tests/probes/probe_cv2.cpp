@@ -299,7 +299,7 @@ static bool buildUiScene(UiScene& sc) {
     fillRect(dc, sc.input2.x, sc.input2.y, sc.input2.w, sc.input2.h, RGB(0xFF, 0xFF, 0xFF));
     strokeRect(dc, sc.input2.x, sc.input2.y, sc.input2.w, sc.input2.h, inputBorder);
     drawTextW(dc, sc.input2.x + 10, sc.input2.y, sc.input2.w - 16, sc.input2.h,
-              L"C:\\Users\\Simba\\AppData", 13, false, dark);
+              L"C:\\Users\\Public\\Documents", 13, false, dark);
 
     // Mixed Chinese / English text block.
     drawTextW(dc, 120, 226, 500, 30, L"Paperclip \u672c\u5730\u89c6\u89c9\u5f15\u64ce", 20, true,

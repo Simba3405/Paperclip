@@ -125,6 +125,26 @@ std::string modelFailureHint(const std::string& category, const std::string& pro
 // ------------------------------ health probe ------------------------------
 namespace {
 
+// Cut a UTF-8 string to at most maxBytes bytes WITHOUT splitting a code point.
+// The log files are consumed as strict JSON lines (tool_calls.log, model_errors.log),
+// so a naive substr(0, N) that lands inside a multi-byte sequence produces a line
+// that no UTF-8 reader can decode: one bad byte poisons the whole line, and tools
+// that stop at the first bad line lose every later record. Back off to the start of
+// the code point instead of emitting a replacement byte.
+std::string utf8Prefix(const std::string& in, size_t maxBytes) {
+    if (in.size() <= maxBytes) return in;
+    size_t cut = maxBytes;
+    // A continuation byte is 10xxxxxx; walk back over at most 3 of them.
+    size_t back = 0;
+    while (cut > 0 && back < 3 && (in[cut] & 0xC0) == 0x80) {
+        --cut;
+        ++back;
+    }
+    // If we walked back onto a lead byte, we are inside a sequence: drop it too.
+    if (cut == 0) return std::string();
+    return in.substr(0, cut);
+}
+
 std::mutex g_probeMutex;
 struct ProbeCacheEntry {
     ModelProbeResult result;
@@ -419,9 +439,9 @@ void RuntimeLog::toolCall(const std::string& tool, const std::string& argsSummar
     snprintf(head, sizeof(head), "{\"ts\":\"%s\",\"session\":\"%s\",\"tool\":\"%s\",\"ok\":%s,"
                                  "\"latencyMs\":%.1f,\"args\":\"%s\",\"output\":\"",
              nowStamp().c_str(), esc(im.sessionId).c_str(), esc(tool).c_str(), ok ? "true" : "false",
-             latencyMs, esc(redactSecrets(argsSummary.substr(0, 300))).c_str());
+             latencyMs, esc(redactSecrets(utf8Prefix(argsSummary, 300))).c_str());
     std::string line = head;
-    line += esc(redactSecrets(observation.substr(0, 200)));
+    line += esc(redactSecrets(utf8Prefix(observation, 200)));
     line += "\"}\n";
     std::lock_guard<std::mutex> lock(im.mutex);
     im.writeLineLocked(im.toolFile, line);
@@ -455,7 +475,7 @@ void RuntimeLog::modelError(const std::string& task, const std::string& provider
              nowStamp().c_str(), esc(im.sessionId).c_str(), esc(task).c_str(), esc(providerId).c_str(),
              esc(modelId).c_str(), esc(redactSecrets(url)).c_str(), status, latencyMs);
     std::string line = head;
-    line += esc(redactSecrets(bodyExcerpt.substr(0, 300)));
+    line += esc(redactSecrets(utf8Prefix(bodyExcerpt, 300)));
     line += "\",\"hint\":\"";
     line += esc(hint);
     line += "\"}\n";

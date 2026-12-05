@@ -41,13 +41,30 @@ bool injectAllowed(const char* what) {
     return true;
 }
 
-void inject(const std::vector<INPUT>& inputs, const char* what) {
-    if (inputs.empty()) return;
+bool inject(const std::vector<INPUT>& inputs, const char* what) {
+    if (inputs.empty()) return false;
     UINT sent = SendInput((UINT)inputs.size(), const_cast<INPUT*>(inputs.data()), sizeof(INPUT));
     if (sent != inputs.size()) {
         PC_LOGW("input", "SendInput(%s) partial: %u/%u err=%lu", what, (unsigned)sent,
                 (unsigned)inputs.size(), (unsigned long)GetLastError());
     }
+    return sent == inputs.size();
+}
+
+bool foregroundStillFocused(void* expected, HWND* focus = nullptr) {
+    if (!expected) return true;
+    HWND hwnd = static_cast<HWND>(expected);
+    const DWORD thread = GetWindowThreadProcessId(hwnd, nullptr);
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
+    if (!thread || !GetGUIThreadInfo(thread, &info) || !info.hwndFocus ||
+        GetAncestor(info.hwndFocus, GA_ROOT) != hwnd || GetForegroundWindow() != hwnd)
+        return false;
+    if (focus) {
+        if (*focus && *focus != info.hwndFocus) return false;
+        *focus = info.hwndFocus;
+    }
+    return true;
 }
 
 INPUT mouseInput(DWORD flags, LONG dx = 0, LONG dy = 0, DWORD data = 0) {
@@ -113,6 +130,18 @@ void injectAbsoluteMove(int screenX, int screenY) {
     const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
     const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    // A stale element box (cached UIA, monitor unplugged, window moved) can point outside the
+    // virtual desktop. The normalisation below would silently squash it onto an edge pixel, which
+    // looks exactly like "the agent clicked the wrong thing"; clamp deliberately and say so.
+    if (vw > 0 && vh > 0 &&
+        (screenX < vx || screenX > vx + vw - 1 || screenY < vy || screenY > vy + vh - 1)) {
+        const int cx = screenX < vx ? vx : (screenX > vx + vw - 1 ? vx + vw - 1 : screenX);
+        const int cy = screenY < vy ? vy : (screenY > vy + vh - 1 ? vy + vh - 1 : screenY);
+        PC_LOGW("input", "pointer target (%d,%d) outside virtual desktop (%d,%d %dx%d) -> clamped to (%d,%d)",
+                screenX, screenY, vx, vy, vw, vh, cx, cy);
+        screenX = cx;
+        screenY = cy;
+    }
     const double spanX = vw > 1 ? (double)(vw - 1) : 1.0;
     const double spanY = vh > 1 ? (double)(vh - 1) : 1.0;
     long nx = (long)llround(((double)(screenX - vx) / spanX) * 65535.0);
@@ -447,11 +476,11 @@ void keyUpVirtual(int vkCode) {
     inject(in, "keyUpVirtual");
 }
 
-void keyPressCombo(const std::string& combo) {
-    if (combo.empty()) return;
+bool keyPressCombo(const std::string& combo, void* expectedForeground) {
+    if (combo.empty()) return false;
     char what[256];
     snprintf(what, sizeof(what), "keyPressCombo(\"%s\")", combo.c_str());
-    if (!injectAllowed(what)) return;
+    if (!injectAllowed(what)) return false;
 
     // "ctrl+shift+s", "enter", "f5". A trailing empty token means the key
     // itself is '+' (e.g. "ctrl++").
@@ -484,7 +513,7 @@ void keyPressCombo(const std::string& combo) {
         if (vk < 0) {
             PC_LOGW("input", "keyPressCombo: unknown key '%s' in \"%s\"", token.c_str(),
                     combo.c_str());
-            return;
+            return false;
         }
         const bool isLast = (i + 1 == cleaned.size());
         if (!isLast && isModifierVk(vk)) {
@@ -495,64 +524,91 @@ void keyPressCombo(const std::string& combo) {
     }
     if (keyVk < 0) {
         // Combo was only modifiers: tap the last one.
-        if (modifiers.empty()) return;
+        if (modifiers.empty()) return false;
         keyVk = modifiers.back();
         modifiers.pop_back();
     }
 
+    if (expectedForeground) {
+        std::vector<INPUT> batch;
+        for (int vk : modifiers) batch.push_back(keyInput((WORD)vk, false));
+        batch.push_back(keyInput((WORD)keyVk, false));
+        batch.push_back(keyInput((WORD)keyVk, true));
+        for (auto it = modifiers.rbegin(); it != modifiers.rend(); ++it)
+            batch.push_back(keyInput((WORD)*it, true));
+        return foregroundStillFocused(expectedForeground) && inject(batch, "scoped key");
+    }
+    bool ok = true;
     for (int vk : modifiers) {
         std::vector<INPUT> in;
         in.push_back(keyInput((WORD)vk, false));
-        inject(in, "keyPressCombo/mod");
+        ok = inject(in, "keyPressCombo/mod") && ok;
         Sleep(6);
     }
     {
         std::vector<INPUT> in;
         in.push_back(keyInput((WORD)keyVk, false));
-        inject(in, "keyPressCombo/keydown");
+        ok = inject(in, "keyPressCombo/keydown") && ok;
     }
     Sleep(14);
     {
         std::vector<INPUT> in;
         in.push_back(keyInput((WORD)keyVk, true));
-        inject(in, "keyPressCombo/keyup");
+        ok = inject(in, "keyPressCombo/keyup") && ok;
     }
     Sleep(4);
     for (auto it = modifiers.rbegin(); it != modifiers.rend(); ++it) {
         std::vector<INPUT> in;
         in.push_back(keyInput((WORD)*it, true));
-        inject(in, "keyPressCombo/modup");
+        ok = inject(in, "keyPressCombo/modup") && ok;
     }
+    return ok;
 }
 
-void typeUnicode(const std::string& utf8, int perCharDelayMs) {
-    if (utf8.empty()) return;
-    char what[192];
-    snprintf(what, sizeof(what), "typeUnicode(%d bytes, delay=%d) \"%s\"", (int)utf8.size(),
-             perCharDelayMs, utf8Truncate(utf8, 40).c_str());
-    if (!injectAllowed(what)) return;
+bool typeUnicode(const std::string& utf8, int perCharDelayMs, void* expectedForeground) {
+    if (utf8.empty()) return false;
+    if (!injectAllowed("typeUnicode")) return false;
+    HWND focus = nullptr;
+    if (!foregroundStillFocused(expectedForeground, &focus)) return false;
     if (perCharDelayMs < 0) perCharDelayMs = 0;
 
     std::vector<uint32_t> cps = utf8ToCodepoints(utf8);
-    for (uint32_t cp : cps) {
+    for (size_t ci = 0; ci < cps.size(); ci++) {
+        const uint32_t cp = cps[ci];
+        // A line break cannot travel as a unicode code point: an EDIT control only
+        // starts a new line on a real VK_RETURN key event. Same for TAB.
+        WORD vk = 0;
+        if (cp == '\n') {
+            vk = VK_RETURN;
+        } else if (cp == '\r') {
+            if (ci + 1 < cps.size() && cps[ci + 1] == '\n') continue;  // CRLF is one Enter
+            vk = VK_RETURN;
+        } else if (cp == '\t') {
+            vk = VK_TAB;
+        }
         std::vector<INPUT> in;
-        if (cp <= 0xFFFF) {
+        if (vk) {
+            in.push_back(keyInput(vk, false));
+            in.push_back(keyInput(vk, true));
+        } else if (cp <= 0xFFFF) {
             WORD unit = (WORD)cp;
             in.push_back(unicodeInput(unit, false));
             in.push_back(unicodeInput(unit, true));
         } else {
             // Surrogate pair must be sent together: down/down then up/up.
-            cp -= 0x10000;
-            WORD hi = (WORD)(0xD800 + (cp >> 10));
-            WORD lo = (WORD)(0xDC00 + (cp & 0x3FF));
+            const uint32_t rest = cp - 0x10000;
+            WORD hi = (WORD)(0xD800 + (rest >> 10));
+            WORD lo = (WORD)(0xDC00 + (rest & 0x3FF));
             in.push_back(unicodeInput(hi, false));
             in.push_back(unicodeInput(lo, false));
             in.push_back(unicodeInput(hi, true));
             in.push_back(unicodeInput(lo, true));
         }
-        inject(in, "typeUnicode");
+        if (expectedForeground && (!injectAllowed("typeUnicode") || !foregroundStillFocused(expectedForeground, &focus))) return false;
+        if (!inject(in, "typeUnicode")) return false;
         if (perCharDelayMs > 0) Sleep(perCharDelayMs);
     }
+    return !cps.empty();
 }
 
 void typeAsciiFast(const std::string& ascii) {

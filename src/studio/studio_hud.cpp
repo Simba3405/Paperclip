@@ -258,6 +258,19 @@ void drawHudFrame() {
         ImGui::PopStyleColor();
     }
     // <ask> dialog
+    if (chat.permissionPending) {
+        // The modal lives in the main window; the HUD only points at it so the
+        // operator is not left staring at a paused agent.
+        ImGui::Separator();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme::kWarn));
+        ImGui::TextUnformatted(("需要授权: " + std::string(permissionKindName(chat.permissionRequest.kind)) +
+                                " · " + chat.permissionRequest.tool)
+                                   .c_str());
+        ImGui::PopStyleColor();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme::kTextDim));
+        ImGui::TextUnformatted("在主窗口点「允许一次 / 一直允许 / 拒绝」");
+        ImGui::PopStyleColor();
+    }
     if (chat.askPending) {
         ImGui::Separator();
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme::kWarn));

@@ -169,6 +169,10 @@ public:
     bool overlayGrounding() const { return m_overlayGrounding; }
     bool overlayLabels() const { return m_overlayLabels; }
     bool overlayCrosshair() const { return m_overlayCrosshair; }
+    // Boxes actually painted by the last canvas repaint, split by source. Tests use these to
+    // prove the overlay never floods the canvas with CV noise ("乱框").
+    int drawnUiaBoxes() const { return m_drawnUiaBoxes; }
+    int drawnCvBoxes() const { return m_drawnCvBoxes; }
     void fitView();
     void resetZoom();            // 100% around the view centre
     float zoom() const { return m_zoom; }
@@ -300,11 +304,13 @@ private:
     int m_hoverElementId = -1;
     int m_hoverOcrLine = -1;
     bool m_overlayUia = true;
-    bool m_overlayCv = true;
+    bool m_overlayCv = false;  // CV candidates are a noisy hint layer; opt-in, never the default view
     bool m_overlayOcr = true;
     bool m_overlayGrounding = true;
     bool m_overlayLabels = true;
     bool m_overlayCrosshair = true;
+    int m_drawnUiaBoxes = 0;
+    int m_drawnCvBoxes = 0;
 
     // ---- grounding ------------------------------------------------------
     pc::GroundResult m_groundResult;

@@ -70,6 +70,10 @@ struct Element {
     bool selected = false;
     bool checked = false;
     bool offscreen = false;
+    bool password = false;             // UIA IsPassword: value never readable back
+    int pid = 0;                       // owning process id (0 = unknown): injected input
+                                       // must land in a window of THIS process, otherwise
+                                       // an overlapping app would swallow the click
     uint32_t caps = CapNone;
 
     float sourceConfidence = 1.0f;     // how much to trust the detector

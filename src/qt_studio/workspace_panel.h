@@ -84,6 +84,13 @@ public:
     QString currentPreviewText() const;
     void clearPreview();
 
+    // Point the panel at `absolutePath` and preview it. A file outside the current
+    // root reparents the panel to its folder, so chat file links stay clickable even
+    // when the agent edits a path outside the selected workspace. Returns false when
+    // the file cannot be previewed (missing, binary or unreadable) - the panel still
+    // navigates and reports the reason in its status line.
+    bool showFile(const QString& absolutePath);
+
 private:
     void buildUi();
     void populateList();
@@ -145,6 +152,11 @@ public:
     int maxEntries() const;
     int entryCount() const;
 
+    // Theme hook: the log body colour used to be captured from the palette at construction,
+    // i.e. before the paper theme (and especially the dark theme) was applied, so every
+    // INFO line stayed near-black on a #2A3033 pane. The window now pushes the theme inks.
+    void setTheme(const QColor& ink, const QColor& accent);
+
     // Applies current filter/level to the view (called automatically).
     void rebuildView();
 
@@ -173,7 +185,9 @@ private:
     std::deque<Entry> m_entries;
     QString m_partialOutput;
     int m_maxEntries = 800;
-    QColor m_bodyColor;  // resolved from the palette at construction
+    QColor m_bodyColor;  // theme ink, resolved per paint when no theme hook has run yet
+    QColor m_tagColor;   // theme accent for the [tag] column
+    bool m_hasTheme = false;
 };
 
 }  // namespace pc::qtstudio

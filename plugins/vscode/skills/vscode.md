@@ -30,7 +30,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File plugins\vscode\scripts\vscod
 
 # 打开本插件 README 并定位到第 1 行
 powershell -NoProfile -ExecutionPolicy Bypass -File plugins\vscode\scripts\vscode_open.ps1 `
-    -Path "D:\paperclip_project\paperclip\plugins\vscode\README.md" -Line 1
+    -Path "<仓库>\plugins\vscode\README.md" -Line 1
 ```
 
 ## 注意

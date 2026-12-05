@@ -10,7 +10,9 @@
 #include <shellapi.h>  // CommandLineToArgvW (UTF-16 command line -> UTF-8 goals)
 
 #include <atomic>
+#include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <thread>
 #include <cstdio>
 #include <io.h>
@@ -38,6 +40,7 @@
 #include "paperclip/core/log.h"
 #include "paperclip/core/util.h"
 #include "paperclip/net/model.h"
+#include "paperclip/net/model_catalog.h"
 #include "paperclip/platform/input.h"
 #include "paperclip/platform/process.h"
 #include "paperclip/platform/screen.h"
@@ -77,6 +80,11 @@ std::string shortText(const std::string& s, size_t n) {
 // Permission policy from Public/config.txt options (Studio exposes the same knobs).
 ToolPolicy policyFromConfig(const Config& config) {
     ToolPolicy policy;
+    // One mode decides what the run may do; the switches below stay as additive
+    // restrictions so existing config files keep their meaning.
+    const std::string modeText = config.optStr("permission_mode", "");
+    if (!modeText.empty() && !parsePermissionMode(modeText, &policy.mode))
+        policy.mode = defaultPermissionMode();
     const std::string denied = config.optStr("deny_tools", "");
     for (auto& raw : split(denied, ',')) {
         const std::string name = toLower(trim(raw));
@@ -106,6 +114,7 @@ void printUsage() {
     printf("  paperclip.exe --selftest            离线自检（解析器/上下文/配置/工具目录/循环/文件工具），不联网\n");
     printf("  paperclip.exe --inspect             打印视觉引擎概览（屏幕/元素/OCR/统计）\n");
     printf("  paperclip.exe --models              列出全部可用模型 + 在线健康探测（含视觉 API 状态）\n");
+    printf("  paperclip.exe --fetch-models URL     直接向厂商 /models 拉取模型列表（可加 --fetch-models-key KEY）\n");
     printf("  paperclip.exe --providers           打印每个 Provider 的 base_url/key 状态/来源（API 排障）\n");
     printf("  paperclip.exe --web-search          联网搜索状态（provider/key/DuckDuckGo 兜底/工具目录）\n");
     printf("  paperclip.exe --plugins             列出已安装插件（工具/技能/agent 预设/集成）\n");
@@ -115,6 +124,11 @@ void printUsage() {
     printf("\n选项:\n");
     printf("  --dry-run          不真正注入鼠标键盘/不执行 UI 操作，只输出将要执行的动作\n");
     printf("  --no-vision        不使用本地视觉引擎（纯文本 + 命令行模式）\n");
+    printf("  --pointer-window <exact title>  Pin one visible Windows window; named native button clicks only.\n");
+    printf("  --coding-workflow --workspace DIR  以指定目录为工作区运行（工具不因路线消失）。\n");
+    printf("  --permission LEVEL 权限档: read-only|workspace|full|auto（只读/工作区内/完全权限/自动审查）。\n");
+    printf("                     档位只决定哪些动作先问你，不决定工具存不存在；询问时弹窗或三选一。\n");
+    printf("  --allow-workspace-write           等价于 --permission workspace（旧参数，仅为兼容保留）。\n");
     printf("  --audio            启用听力（系统声音/麦克风 + 本地语音识别），默认关闭\n");
     printf("  --profile NAME     模型配置档: default=大模型完整 prompt；local=小模型精简 prompt\n");
     printf("  --think LEVEL      思考程度: off|low|medium|high（默认 medium；影响 prompt 与 max_tokens）\n");
@@ -133,13 +147,14 @@ void printUsage() {
     printf("  --game             实时/游戏模式提示（引导模型用 describe/template/rule/play 本地实时环）\n");
     printf("  --model TASK       模型路由键（默认 vision）\n");
     printf("  --help             显示本帮助\n");
-    printf("\n策略: 默认 CLI-first —— 能用 run/文件工具完成的任务不点界面；权限策略从 config option 读取:\n");
+    printf("\n策略: 默认 CLI-first —— 能用 run/文件工具完成的任务不点界面；权限从 config option 读取:\n");
+    printf("  option permission_mode auto      权限档 read-only|workspace|full|auto（不写则按运行模式推断）\n");
     printf("  option deny_tools run,key       禁用工具\n");
     printf("  option allow_ui 0               禁止 UI 动作\n");
     printf("  option allow_shell 0            禁止 run\n");
     printf("  option allow_file_write 0       禁止 write/edit\n");
-    printf("  option require_approval_ui 1    每个 UI 动作前询问 y/n\n");
-    printf("  option require_approval_shell 1 每条 shell 命令前询问 y/n\n");
+    printf("  option require_approval_ui 1    每个 UI 动作前都询问\n");
+    printf("  option require_approval_shell 1 每条 shell 命令前都询问\n");
     printf("\n退出码: 0=完成  1=失败/配置错误  2=达到最大步数或被停止\n");
 }
 
@@ -368,6 +383,9 @@ int runSelfTest() {
         ctx.vision = nullptr;
         ctx.runtime = nullptr;
         ctx.policy.allowFileWrite = true;
+        // The temp directory is outside any workspace, so a default level would raise an
+        // authorization prompt; this block tests the file-tool mechanics, not the prompt.
+        ctx.policy.mode = PermissionMode::Full;
         const std::string dir = tempProbeDir();
         ensureDir(dir);
         auto exec = [&](const char* name, std::map<std::string, std::string> args = {},
@@ -814,16 +832,215 @@ void studioEvent(nlohmann::json payload) {
     fflush(g_studioEvents);
 }
 
+// Strict base64 used for Studio image evidence. The shared base64Decode helper
+// is deliberately lenient (it skips junk), which is fine for internal payloads
+// but must not be used to validate untrusted JSON.
+int studioBase64Value(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+bool decodeStudioBase64(const std::string& text, std::vector<uint8_t>* out, std::string* error) {
+    out->clear();
+    if (text.empty()) {
+        if (error) *error = "数据为空";
+        return false;
+    }
+    if (text.size() % 4 != 0) {
+        if (error) *error = "长度不是 4 的倍数";
+        return false;
+    }
+    size_t padding = 0;
+    if (text.back() == '=') {
+        padding = 1;
+        if (text.size() >= 2 && text[text.size() - 2] == '=') padding = 2;
+    }
+    for (size_t i = 0; i < text.size() - padding; ++i) {
+        if (studioBase64Value(text[i]) < 0) {
+            if (error) *error = "包含非 base64 字符";
+            return false;
+        }
+    }
+    for (size_t i = text.size() - padding; i < text.size(); ++i) {
+        if (text[i] != '=') {
+            if (error) *error = "填充位置错误";
+            return false;
+        }
+    }
+    // Reject non-canonical unused bits so two different strings cannot decode to
+    // the same image bytes.
+    if (padding == 1 && (studioBase64Value(text[text.size() - 2]) & 0x03) != 0) {
+        if (error) *error = "尾部填充位非零";
+        return false;
+    }
+    if (padding == 2 && (studioBase64Value(text[text.size() - 3]) & 0x0F) != 0) {
+        if (error) *error = "尾部填充位非零";
+        return false;
+    }
+    out->reserve(text.size() / 4 * 3);
+    for (size_t i = 0; i < text.size(); i += 4) {
+        const int a = studioBase64Value(text[i]);
+        const int b = studioBase64Value(text[i + 1]);
+        const int c = text[i + 2] == '=' ? 0 : studioBase64Value(text[i + 2]);
+        const int d = text[i + 3] == '=' ? 0 : studioBase64Value(text[i + 3]);
+        if (a < 0 || b < 0 || c < 0 || d < 0) {
+            if (error) *error = "包含非 base64 字符";
+            return false;
+        }
+        const uint32_t value = (static_cast<uint32_t>(a) << 18) |
+                               (static_cast<uint32_t>(b) << 12) |
+                               (static_cast<uint32_t>(c) << 6) | static_cast<uint32_t>(d);
+        out->push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+        if (text[i + 2] != '=') out->push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+        if (text[i + 3] != '=') out->push_back(static_cast<uint8_t>(value & 0xFF));
+    }
+    return true;
+}
+
+uint32_t readBigEndian32(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+// Validate only the PNG signature and IHDR header. The image bytes are never
+// decoded by the CLI; the selected vision provider does that. Dimensions are
+// bounded so a tiny compressed payload cannot declare an enormous image.
+bool validateStudioPng(const std::vector<uint8_t>& data, int* width, int* height,
+                       std::string* error) {
+    static const unsigned char kPngSignature[8] = {0x89, 0x50, 0x4E, 0x47,
+                                                   0x0D, 0x0A, 0x1A, 0x0A};
+    if (data.size() < 33) {
+        if (error) *error = "PNG 数据过短";
+        return false;
+    }
+    if (memcmp(data.data(), kPngSignature, sizeof(kPngSignature)) != 0) {
+        if (error) *error = "不是 PNG（文件头不匹配）";
+        return false;
+    }
+    if (readBigEndian32(data.data() + 8) != 13 ||
+        memcmp(data.data() + 12, "IHDR", 4) != 0) {
+        if (error) *error = "PNG 缺少有效 IHDR";
+        return false;
+    }
+    const uint32_t w = readBigEndian32(data.data() + 16);
+    const uint32_t h = readBigEndian32(data.data() + 20);
+    if (w == 0 || h == 0 || w > 1600 || h > 1600) {
+        if (error) *error = "PNG 尺寸无效或超过 1600x1600";
+        return false;
+    }
+    *width = static_cast<int>(w);
+    *height = static_cast<int>(h);
+    return true;
+}
+
+// Parse --studio-context-stdin. Legacy input is a JSON array of history strings
+// (kept for existing Studio builds). New input is an object:
+//   {"history":["..."],"images":["<canonical base64 PNG>"]}
+// Filenames are intentionally not part of the contract and are never logged.
+bool parseStudioContext(const std::string& line, std::vector<std::string>* history,
+                        std::vector<ChatImage>* images, std::string* error) {
+    history->clear();
+    images->clear();
+    const auto payload = nlohmann::json::parse(line, nullptr, false);
+    if (payload.is_discarded()) {
+        if (error) *error = "不是有效 JSON";
+        return false;
+    }
+    if (payload.is_array()) {
+        if (payload.size() > 8) {
+            if (error) *error = "历史消息超过 8 条";
+            return false;
+        }
+        for (const auto& item : payload) {
+            if (!item.is_string()) continue;  // legacy behavior: ignore malformed entries
+            const auto& text = item.get_ref<const std::string&>();
+            if (text.size() <= 4096) history->push_back(text);
+        }
+        return true;
+    }
+    if (!payload.is_object()) {
+        if (error) *error = "必须是历史数组或 {history,images} 对象";
+        return false;
+    }
+    if (payload.contains("history")) {
+        const auto& turns = payload["history"];
+        if (!turns.is_array() || turns.size() > 8) {
+            if (error) *error = "history 必须是数组且不超过 8 条";
+            return false;
+        }
+        for (const auto& item : turns) {
+            if (!item.is_string()) {
+                if (error) *error = "history 只能包含字符串";
+                return false;
+            }
+            const auto& text = item.get_ref<const std::string&>();
+            if (text.size() > 4096) {
+                if (error) *error = "单条 history 超过 4096 字节";
+                return false;
+            }
+            history->push_back(text);
+        }
+    }
+    if (payload.contains("images")) {
+        const auto& list = payload["images"];
+        if (!list.is_array() || list.size() > 3) {
+            if (error) *error = "images 必须是数组且不超过 3 张";
+            return false;
+        }
+        constexpr size_t kMaxDecodedBytes = 4u * 1024u * 1024u;
+        size_t totalBytes = 0;
+        for (const auto& item : list) {
+            if (!item.is_string()) {
+                if (error) *error = "images 只能包含 base64 字符串（不含文件名）";
+                return false;
+            }
+            const auto& base64 = item.get_ref<const std::string&>();
+            std::vector<uint8_t> bytes;
+            std::string detail;
+            if (!decodeStudioBase64(base64, &bytes, &detail)) {
+                if (error) *error = "图片 base64 无效：" + detail;
+                return false;
+            }
+            int width = 0, height = 0;
+            if (!validateStudioPng(bytes, &width, &height, &detail)) {
+                if (error) *error = "图片 PNG 无效：" + detail;
+                return false;
+            }
+            totalBytes += bytes.size();
+            if (totalBytes > kMaxDecodedBytes) {
+                if (error) *error = "图片解码后总大小超过 4 MiB";
+                return false;
+            }
+            ChatImage image;
+            image.base64 = base64;
+            image.mime = "image/png";
+            images->push_back(std::move(image));
+        }
+    }
+    return true;
+}
+
 int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision, bool enableAudio,
              bool gameMode, int maxSteps, const std::string& modelTask,
              const std::string& profile, const std::string& onlyPlugin,
              const std::string& thinkLevel, bool printStats, int visionBudget,
              McpManager* mcpManager, const std::string& modelOverride,
              const std::string& archivePath, const std::string& recallQuery, bool studioEvents,
-             bool cancelOnStdinClose) {
+             bool cancelOnStdinClose, bool desktopWorkflow, const std::vector<std::string>& recentTurns,
+             const std::vector<ChatImage>& studioImages,
+             const std::string& pointerWindowTitle = {}, const std::string& codingWorkspace = {},
+             bool allowWorkspaceWrite = false, const std::string& permissionModeText = {},
+             PermissionMode explicitPermissionMode = defaultPermissionMode()) {
+    const bool pointerMode = !pointerWindowTitle.empty();
+    const bool codingMode = !codingWorkspace.empty();
+    const bool restrictedWorkflow = desktopWorkflow || pointerMode || codingMode;
     VisionEngine engine;
     VisionEngine* vision = nullptr;
-    if (!noVision) {
+    if (!noVision && !pointerMode && !codingMode) {
         if (engine.initialize(config.vision())) {
             vision = &engine;
         } else {
@@ -854,15 +1071,15 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
     // Plugins live for the whole run: their tool handlers capture the manager and
     // the manager also feeds the enabled-skills summary into the system prompt.
     PluginManager plugins(config);
-    const int pluginCount = plugins.scan();
-    if (!onlyPlugin.empty()) {
+    const int pluginCount = restrictedWorkflow ? 0 : plugins.scan();
+    if (!restrictedWorkflow && !onlyPlugin.empty()) {
         for (const PluginInfo& p : plugins.list()) plugins.enable(p.id, p.id == onlyPlugin);
         if (!plugins.isEnabled(onlyPlugin))
             printf("%s\n", col("[警告] 没有找到插件: " + onlyPlugin, kYellow).c_str());
     }
-    plugins.registerTools(registry, vision);
+    if (!restrictedWorkflow) plugins.registerTools(registry, vision);
     // MCP tools: names mcp__<server>__<tool>; handlers capture the session manager.
-    const int mcpToolCount = mcpManager ? mcpManager->registerTools(registry) : 0;
+    const int mcpToolCount = !restrictedWorkflow && mcpManager ? mcpManager->registerTools(registry) : 0;
     if (mcpToolCount > 0)
         printf("%s\n", col("[MCP] 已注册 " + std::to_string(mcpToolCount) + " 个第三方 MCP 工具",
                            kCyan)
@@ -874,10 +1091,35 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
                               .c_str());
     AgentContainer container(config, registry, vision);
     AgentRuntime runtime(config, registry, vision);
+    // Tools are no longer pruned by run mode: the mode only narrows what a call may do
+    // (agent/permissions.h). --pointer-window keeps its registry scope because pinning
+    // one window is a genuine boundary, not a workflow preference.
+    if (pointerMode) {
+        std::vector<std::string> remove;
+        for (const auto& spec : registry.specs())
+            if (!windowPointerToolAllowed(spec.name)) remove.push_back(spec.name);
+        for (const auto& name : remove) registry.remove(name);
+    }
     // The main agent is the team planner: teammates address it as "lead".
     runtime.toolContext().agentName = "lead";
     runtime.toolContext().audio = audioReady ? &audioEngine : nullptr;
     runtime.toolContext().policy = policyFromConfig(config);
+    runtime.toolContext().policy.workspace = codingWorkspace;
+    if (!permissionModeText.empty()) {
+        // An explicit level wins over everything the run mode used to imply. "workspace"
+        // and "read-only" confine file access to the --workspace root when there is one,
+        // otherwise to the directory the user launched us in (empty root = process cwd).
+        runtime.toolContext().policy.mode = explicitPermissionMode;
+    } else {
+        // No explicit --permission: keep the historical behaviour of the run modes that
+        // used to hard-restrict themselves, so an existing command line keeps working.
+        auto& policy = runtime.toolContext().policy;
+        if (codingMode) {
+            policy.mode = allowWorkspaceWrite ? PermissionMode::Workspace : PermissionMode::ReadOnly;
+        } else if (pointerMode || desktopWorkflow) {
+            policy.mode = PermissionMode::AutoReview;
+        }
+    }
     runtime.toolContext().bus = &container.bus();
     runtime.toolContext().config = &config;
 
@@ -902,8 +1144,47 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
     runtime.callbacks().onTool = [studioEvents, &emitTeam](int step, const ToolCall& call, const ToolResult& result) {
         if (studioEvents) {
             nlohmann::json event{{"type", "tool"}, {"step", step + 1}, {"name", call.name},
-                                 {"ok", result.ok}, {"observation", result.observation.substr(0, 8192)}};
-            if (result.ok && call.name == "click" && !result.dataJson.empty()) {
+                                 {"ok", result.ok}, {"error", result.error},
+                                 {"observation", result.observation.substr(0, 8192)}};
+            // Full argument map (stable order: call.args is a std::map) so the Studio can
+            // render a call summary + parameters for every tool, not just a short whitelist.
+            // Each value is capped and the whole map is budgeted; oversized payloads
+            // (`body`-style content) simply stop being added once the budget runs out.
+            event["args"] = nlohmann::json::object();
+            size_t budget = 8192;
+            for (const auto& [key, value] : call.args) {
+                if (budget == 0) break;
+                std::string v = value.substr(0, 1024);
+                event["args"][key] = v;
+                budget -= std::min(budget, v.size() + key.size() + 4);
+            }
+            // Two distinct file signals, because they mean different things in the UI:
+            //  * file_change = the file was actually MUTATED (write / edit / applied patch);
+            //    a preview-only patch reports a path but changes nothing, and must not
+            //    claim a change (tests/e2e/test_coding_workflow.py asserts that).
+            //  * file_ref = the tool merely REFERENCED a file (read / grep / ls / patch
+            //    preview) — enough to render a clickable file link and a line count.
+            // Optional counters are copied only when the tool reported them; never invented.
+            if (result.ok && !result.dataJson.empty()) {
+                const auto data = nlohmann::json::parse(result.dataJson, nullptr, false);
+                if (data.is_object() && data.contains("path") && data["path"].is_string() &&
+                    !data["path"].get<std::string>().empty()) {
+                    const bool patchApplied = !data.contains("applied") || data["applied"] != false;
+                    const bool mutated =
+                        (call.name == "write" || call.name == "edit") ||
+                        (call.name == "patch" && patchApplied);
+                    nlohmann::json change{{"path", data["path"]}, {"operation", call.name}};
+                    for (const auto* key : {"bytes", "lines", "line", "replacements",
+                                            "bytesBefore", "bytesAfter", "linesBefore",
+                                            "linesAfter", "addedLines", "removedLines",
+                                            "totalLines", "offset", "limit", "hits"})
+                        if (data.contains(key) && data[key].is_number_integer()) change[key] = data[key];
+                    event[mutated ? "file_change" : "file_ref"] = std::move(change);
+                }
+            }
+            if (result.ok && (call.name == "click" || call.name == "dclick" || call.name == "rclick" ||
+                              call.name == "drag" || call.name == "scroll" || call.name == "hover") &&
+                !result.dataJson.empty()) {
                 const auto detail = nlohmann::json::parse(result.dataJson, nullptr, false);
                 if (detail.is_object() && detail.contains("pointer")) {
                     const auto& pointer = detail["pointer"];
@@ -967,13 +1248,21 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
 
     if (studioEvents) {
         runtime.callbacks().onUsageEvent = [](const UsageEvent& event) {
-            studioEvent({{"type", "usage"}, {"input", event.promptTokens},
-                         {"output", event.completionTokens}, {"cached", event.cachedTokens},
+            const int input = event.hasPromptTokens ? event.promptTokens : -1;
+            const int output = event.hasCompletionTokens ? event.completionTokens : -1;
+            const int cached = event.hasCachedTokens ? event.cachedTokens : -1;
+            if (input < 0 && output < 0 && cached < 0) return;
+            studioEvent({{"type", "usage"}, {"input", input}, {"output", output},
+                         {"cached", cached}, {"estimated", event.estimatedTokens},
                          {"latency_ms", event.latencyMs}});
         };
         runtime.callbacks().onUsage = {};
         runtime.callbacks().onState = [](AgentState state, const std::string&) {
             studioEvent({{"type", "state"}, {"state", agentStateName(state)}});
+        };
+        runtime.callbacks().onStep = [](int step, int) { studioEvent({{"type", "step"}, {"step", step}}); };
+        runtime.callbacks().onToolStart = [](const std::string& name, const std::string&) {
+            studioEvent({{"type", "tool_start"}, {"name", name}});
         };
     }
 
@@ -987,17 +1276,51 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
             return container.delegate(name, task);
         });
     std::atomic<bool> cancelFromStudio{false};
-    runtime.setAskHook([studioEvents, cancelOnStdinClose, &cancelFromStudio](const std::string& question) -> std::string {
+    // Reads one answer line from the Studio (or the console). Shared by the free-form
+    // <ask> hook and the structured permission requests below.
+    const auto readAnswer = [studioEvents, cancelOnStdinClose, &cancelFromStudio]() -> std::string {
+        std::string answer;
+        if (!std::getline(std::cin, answer) && cancelOnStdinClose) cancelFromStudio.store(true);
+        if (!answer.empty() && answer[0] == '\x1b') answer.clear();
+        return answer;
+    };
+    runtime.setAskHook([studioEvents, &readAnswer](const std::string& question) -> std::string {
         if (studioEvents) studioEvent({{"type", "ask"}, {"text", question}});
         else {
             printf("\n%s %s\n> ", col("[询问]", kYellow).c_str(), question.c_str());
             fflush(stdout);
         }
-        std::string answer;
-        if (!std::getline(std::cin, answer) && cancelOnStdinClose) cancelFromStudio.store(true);
-        if (!answer.empty() && answer[0] == '\x1b') answer.clear();
-        return answer;
+        return readAnswer();
     });
+    // Permission requests: the whole request travels to the front-end so the operator sees
+    // what the tool would touch ("写入文件 → D:\…\notes.txt") and can answer
+    // 允许一次 / 一直允许 / 拒绝. The console prints the same fields as a numbered prompt.
+    AgentRuntime::PermissionAskFn permissionAsk =
+        [studioEvents, &readAnswer](const PermissionRequest& request) -> std::string {
+        if (studioEvents) {
+            studioEvent({{"type", "permission_request"},
+                         {"tool", request.tool},
+                         {"kind", permissionKindId(request.kind)},
+                         {"kind_label", permissionKindName(request.kind)},
+                         {"target", request.target},
+                         {"reason", request.reason},
+                         {"mode", permissionModeName(request.mode)}});
+        } else {
+            printf("\n%s %s\n  %s: %s\n  1) 允许一次   2) 一直允许   3) 拒绝\n> ", col("[权限申请]", kYellow).c_str(),
+                   permissionKindName(request.kind), request.tool.c_str(), request.target.c_str());
+            fflush(stdout);
+        }
+        const std::string raw = readAnswer();
+        const std::string a = toLower(trim(raw));
+        if (a == "2") return "allow-always";
+        if (a == "3" || a == "n" || a == "no" || a == "否" || a == "拒绝") return "deny";
+        if (a == "1") return "allow";
+        return raw;  // Studio writes allow / allow-always / deny; anything else is judged upstream
+    };
+    runtime.setPermissionAskHook(permissionAsk);
+    // Sub-agents run on the same machine: give them the same dialog instead of letting a
+    // container-spawned helper fail with "no approval channel".
+    container.setPermissionAskHook(permissionAsk);
 
     AgentOptions options;
     if (!archivePath.empty()) options.historyArchivePath = std::filesystem::u8path(archivePath);
@@ -1007,11 +1330,15 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
     options.profile = profile.empty() ? "default" : toLower(trim(profile));
     const bool localProfile = options.profile == "local" || options.profile == "small" ||
                               options.profile == "lite";
-    options.maxSteps = maxSteps > 0 ? maxSteps : config.agent().maxSteps;
-    if (localProfile && options.maxSteps <= 0) options.maxSteps = 40;  // small models: keep runs short
+    options.maxSteps = maxSteps > 0 ? maxSteps : (studioEvents ? 0 : config.agent().maxSteps);
+    options.recentUserTurns = recentTurns;
+    options.desktopWorkflow = desktopWorkflow;
+    options.codingWorkspace = codingWorkspace;
+    options.pointerWindowTitle = pointerWindowTitle;
+    if (restrictedWorkflow) options.backgroundMode = false;
     options.maxTokens = config.agent().maxTokens;
     options.maxRunSeconds = config.agent().maxRunSeconds;
-    options.gameMode = gameMode || config.agent().gameMode;
+    options.gameMode = !pointerMode && (gameMode || config.agent().gameMode);
     options.dryRun = dryRun || config.agent().dryRun;
     options.autoVerify = config.agent().autoVerify;
     options.useLocalVision = !noVision && vision != nullptr;
@@ -1039,6 +1366,7 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
             options.modelOverride.model = trim(modelOverride);
         }
     }
+    options.studioImages = studioImages;
     // Local profile: the "vision" route is a small VLM (image understanding for
     // <vlm>), and the agent itself should plan with the compact text model
     // (route "chat"). Only override when the user did not pass --model.
@@ -1050,7 +1378,7 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
            dryRun ? " / dry-run" : "",
            audioReady ? " / 听力" : "",
            options.maxSteps,
-           options.cliFirst ? "命令行优先(CLI-first)" : "自由选择",
+           desktopWorkflow ? "桌面工作流" : (options.cliFirst ? "命令行优先(CLI-first)" : "自由选择"),
            localProfile ? "local(小模型精简)" : "default");
     const ToolPolicy& policy = runtime.toolContext().policy;
     if (!policy.denied.empty() || !policy.allowUi || !policy.allowShell || !policy.allowFileWrite)
@@ -1106,7 +1434,7 @@ int runAgent(Config config, const std::string& goal, bool dryRun, bool noVision,
     if (studioEvents) {
         studioEvent({{"type", "finished"}, {"state", agentStateName(result.state)},
                      {"summary", result.summary}, {"steps", result.steps}, {"tools", result.toolCalls},
-                     {"model", result.modelUsed}});
+                     {"model", result.modelUsed}, {"thinking", result.thinkingLevel}});
     } else {
         printf("摘要: %s\n", result.summary.c_str());
         printf("\n%s", container.report().c_str());
@@ -1252,10 +1580,21 @@ int main(int argc, char** argv) {
     std::string logLevel = "info";
     std::string logDir = "UserData/logs";
     bool modelsList = false;
+    std::string fetchModelsUrl;
+    std::string fetchModelsKey;
     bool providersList = false;
     bool webSearchStatus = false;
     std::string webSearchQuery;
     bool printStats = false, studioEvents = false, cancelOnStdinClose = false;
+    bool desktopWorkflow = false, studioContextStdin = false, codingWorkflow = false;
+    bool allowWorkspaceWrite = false;
+    std::string pointerWindowTitle, codingWorkspace;
+    // --permission read-only|workspace|full|auto: the one way to choose how much the
+    // run may do. Empty means "derive from the run mode" (see runAgent).
+    std::string permissionModeText;
+    PermissionMode explicitPermissionMode = defaultPermissionMode();
+    std::vector<std::string> recentTurns;
+    std::vector<ChatImage> studioImages;
     int visionBudget = -1;
     std::string modelOverride;
     std::string archivePath, recallQuery;
@@ -1294,6 +1633,38 @@ int main(int argc, char** argv) {
         else if (arg == "--think" && i + 1 < args.size()) thinkLevel = args[++i];
         else if (arg == "--studio-events") studioEvents = true;
         else if (arg == "--cancel-on-stdin-close") cancelOnStdinClose = true;
+        else if (arg == "--studio-context-stdin") studioContextStdin = true;
+        else if (arg == "--desktop-workflow") desktopWorkflow = true;
+        else if (arg == "--coding-workflow") codingWorkflow = true;
+        else if (arg == "--allow-workspace-write") allowWorkspaceWrite = true;
+        else if (arg == "--permission") {
+            if (i + 1 == args.size() || args[i + 1].empty() || startsWith(args[i + 1], "--")) {
+                fprintf(stderr, "--permission requires one of: read-only | workspace | full | auto\n");
+                return 2;
+            }
+            permissionModeText = args[++i];
+            if (!parsePermissionMode(permissionModeText, &explicitPermissionMode)) {
+                fprintf(stderr, "未知权限档: %s（可用 read-only | workspace | full | auto）\n",
+                        permissionModeText.c_str());
+                return 2;
+            }
+        }
+        else if (arg == "--workspace") {
+            if (!codingWorkspace.empty() || i + 1 == args.size() || args[i + 1].empty() ||
+                startsWith(args[i + 1], "--")) {
+                fprintf(stderr, "--workspace requires one directory\n");
+                return 2;
+            }
+            codingWorkspace = args[++i];
+        }
+        else if (arg == "--pointer-window") {
+            if (!pointerWindowTitle.empty() || i + 1 == args.size() || args[i + 1].empty() ||
+                startsWith(args[i + 1], "--")) {
+                fprintf(stderr, "--pointer-window requires one non-empty exact window title\n");
+                return 2;
+            }
+            pointerWindowTitle = args[++i];
+        }
         else if (arg == "--goal" && i + 1 < args.size()) goal = args[++i];
         else if (arg == "--stats") printStats = true;
         else if (arg == "--vision-budget" && i + 1 < args.size()) visionBudget = atoi(args[++i].c_str());
@@ -1301,6 +1672,15 @@ int main(int argc, char** argv) {
         else if (arg == "--log-level" && i + 1 < args.size()) logLevel = args[++i];
         else if (arg == "--log-dir" && i + 1 < args.size()) logDir = args[++i];
         else if (arg == "--models") modelsList = true;
+        else if (arg == "--fetch-models") {
+            if (!fetchModelsUrl.empty() || i + 1 == args.size() || args[i + 1].empty() ||
+                startsWith(args[i + 1], "--")) {
+                fprintf(stderr, "--fetch-models requires one base URL\n");
+                return 2;
+            }
+            fetchModelsUrl = args[++i];
+        }
+        else if (arg == "--fetch-models-key" && i + 1 < args.size()) fetchModelsKey = args[++i];
         else if (arg == "--providers") providersList = true;
         else if (arg == "--web-search" || arg == "--websearch") {
             webSearchStatus = true;
@@ -1324,6 +1704,45 @@ int main(int argc, char** argv) {
             if (!goal.empty()) goal += " ";
             goal += arg;
         }
+    }
+
+    const bool pointerMode = !pointerWindowTitle.empty();
+    const auto rejectRunMode = [&](const char* error) {
+        if (studioEvents) studioEvent({{"type", "finished"}, {"state", "failed"}, {"summary", error}});
+        fprintf(stderr, "%s\n", error);
+        return 2;
+    };
+    // "--workspace DIR" alone is how a user starts a coding run, and "--allow-workspace-write"
+    // without a workspace is meaningless. Both cases used to die with a message about
+    // "--coding-workflow", a flag the user never typed (exit code 2, nothing ran).
+    const bool otherRunMode =
+        desktopWorkflow || pointerMode || selftest || inspect || enableAudio || gameMode ||
+        pluginsList || mcpStatus || !onlyPlugin.empty() || !presetId.empty() || modelsList ||
+        providersList || !fetchModelsUrl.empty() || webSearchStatus || checkpointId >= 0 ||
+        !recallQuery.empty() || !archivePath.empty();
+    if (!codingWorkspace.empty() && !codingWorkflow && !otherRunMode) codingWorkflow = true;
+    if (allowWorkspaceWrite && codingWorkspace.empty() && !otherRunMode)
+        return rejectRunMode("--allow-workspace-write 需要同时指定工作区：--workspace DIR。");
+    if (codingWorkflow || !codingWorkspace.empty() || allowWorkspaceWrite) {
+        const auto reject = [&](const char* error) { return rejectRunMode(error); };
+        if (codingWorkspace.empty())
+            return reject("开发模式需要一个已存在的项目目录：--workspace DIR。");
+        if (!codingWorkflow)
+            return reject("--workspace 不能和桌面操作、窗口指针、自检等模式同时使用。");
+        std::error_code ec;
+        const auto workspace = std::filesystem::canonical(std::filesystem::u8path(codingWorkspace), ec);
+        if (ec || !std::filesystem::is_directory(workspace, ec) || ec || workspace == workspace.root_path())
+            return reject("--workspace must be an existing project directory, not a drive root.");
+        codingWorkspace = workspace.u8string();
+    }
+    if (pointerMode && (desktopWorkflow || selftest || inspect || enableAudio || gameMode || pluginsList ||
+                        mcpStatus || !onlyPlugin.empty() || !presetId.empty() || modelsList ||
+                        providersList || webSearchStatus || checkpointId >= 0 || !recallQuery.empty() ||
+                        goal.empty())) {
+        constexpr const char* error = "--pointer-window requires a goal and cannot be combined with other run or status modes.";
+        if (studioEvents) studioEvent({{"type", "finished"}, {"state", "failed"}, {"summary", error}});
+        fprintf(stderr, "%s\n", error);
+        return 2;
     }
 
     if (checkpointId >= 0) {
@@ -1508,6 +1927,32 @@ int main(int argc, char** argv) {
         RuntimeLog::instance().shutdown();
         return 0;
     }
+    if (!fetchModelsUrl.empty()) {
+        // Vendor catalogue diagnostic: exercises the exact code path the Studio's 从厂商获取 button
+        // uses, so a user-reported "cannot fetch model list" can be reproduced from a terminal.
+        const std::string endpoint = pc::modelsEndpoint(fetchModelsUrl);
+        printf("--fetch-models endpoint: %s\n", endpoint.c_str());
+        if (endpoint.empty()) {
+            printf("--fetch-models: empty base URL\n");
+            RuntimeLog::instance().shutdown();
+            return 2;
+        }
+        const auto catalog = pc::fetchModelCatalog(fetchModelsUrl, fetchModelsKey, 20);
+        if (!catalog.ok()) {
+            printf("--fetch-models FAILED status=%ld error=%s\n", catalog.status, catalog.error.c_str());
+            RuntimeLog::instance().shutdown();
+            return 1;
+        }
+        printf("--fetch-models OK: %zu model(s)\n", catalog.models.size());
+        for (const auto& entry : catalog.models) {
+            if (entry.owner.empty())
+                printf("  %s\n", entry.id.c_str());
+            else
+                printf("  %s  [%s]\n", entry.id.c_str(), entry.owner.c_str());
+        }
+        RuntimeLog::instance().shutdown();
+        return 0;
+    }
     if (modelsList) {
         if (!config.visionConfigured()) {
             config.setOption("vision_offline", "1");
@@ -1571,7 +2016,7 @@ int main(int argc, char** argv) {
     // Third-party MCP servers (stdio): start once for the session; runAgent
     // registers their tools into the per-run registry.
     McpManager mcpManager(config);
-    const int mcpServerCount = mcpManager.scan();
+    const int mcpServerCount = desktopWorkflow || pointerMode || codingWorkflow ? 0 : mcpManager.scan();
     if (mcpServerCount > 0) {
         mcpManager.startAll();
         printf("%s\n", col("[MCP] " + std::to_string(mcpServerCount) + " 个 server，工具 " +
@@ -1585,14 +2030,17 @@ int main(int argc, char** argv) {
     const std::string effectiveProfile =
         profile.empty() ? toLower(trim(config.optStr("profile", "default"))) : toLower(trim(profile));
     // Agent planning always uses the "chat" route; <vlm> uses the "vision" route.
-    if (!modelTaskGiven) modelTask = "chat";
+    if (!modelTaskGiven) modelTask = codingWorkflow ? "coding" : "chat";
 
     // Model must be configured for a real run.
     const ModelConfig* model = config.route(modelTask);
-    if (!model) model = config.route("vision");
-    if (!model) model = config.anyVision();
+    if (!model && codingWorkflow) model = config.route("chat");
+    if (!model && !codingWorkflow) model = config.route("vision");
+    if (!model && !codingWorkflow) model = config.anyVision();
     if (!model) model = config.anyText();
     if (!model) {
+        if (studioEvents) studioEvent({{"type", "finished"}, {"state", "failed"},
+            {"summary", "没有可用的模型。请在设置 → API 检查服务商、模型和密钥。"}});
         printf("%s\n", col("[错误] Public/config.txt 里没有可用的模型配置", kRed).c_str());
         printf("当前配置: %s\n", config.describe().c_str());
         printf("请添加（示例）:\n");
@@ -1602,7 +2050,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (!config.visionConfigured()) {
+    if (!pointerMode && !codingWorkflow && !config.visionConfigured()) {
         config.setOption("vision_offline", "1");
         printf("%s\n", col("[视觉] 未配置视觉 API：将使用本地 OCR/UIA（<ask_vision target=...> 自动本地优先）。"
                             "启用 VLM 请到 设置→API 添加视觉 API（qwen-vl / glm-4v / gemini / openrouter / openai-vision）。",
@@ -1655,10 +2103,78 @@ int main(int argc, char** argv) {
     printf("配置: %s\n", config.describe().c_str());
     printf("%s\n", col("提示: 运行中可用 Ctrl+C 终止；--dry-run 可空跑验证规划", kDim).c_str());
 
+    if (studioContextStdin) {
+        // Bounded read: 4 MiB of decoded images is at most ~5.6 MiB of base64,
+        // and the whole JSON line is capped so a broken Studio cannot exhaust
+        // memory before validation starts.
+        constexpr size_t kMaxStudioContextBytes = 8u * 1024u * 1024u;
+        std::string line;
+        bool tooLong = false;
+        for (char c; std::cin.get(c);) {
+            if (c == '\n') break;
+            if (c == '\r') continue;
+            if (line.size() >= kMaxStudioContextBytes) {
+                tooLong = true;
+                break;
+            }
+            line.push_back(c);
+        }
+        const auto failStudioContext = [&](const std::string& summary) {
+            if (studioEvents)
+                studioEvent({{"type", "finished"}, {"state", "failed"}, {"summary", summary}});
+            fprintf(stderr, "%s\n", summary.c_str());
+            return 1;
+        };
+        if (tooLong)
+            return failStudioContext("会话上下文无效：输入超过 8 MiB，未运行任务");
+        std::string contextError;
+        if (!parseStudioContext(line, &recentTurns, &studioImages, &contextError))
+            return failStudioContext("会话上下文无效，未运行任务：" + contextError);
+        if (!studioImages.empty()) {
+            if (!modelTaskGiven)
+                return failStudioContext(
+                    "附带图片需要显式 --model provider/model（已配置且支持图片的模型），未运行任务");
+            const std::string spec = trim(modelTask);
+            const size_t sep = spec.find_first_of(":/");
+            if (sep == std::string::npos || sep == 0 || sep + 1 >= spec.size())
+                return failStudioContext(
+                    "附带图片需要 --model provider/model（例如 zhipu/glm-4v-flash），未运行任务");
+            const std::string providerId = trim(spec.substr(0, sep));
+            const std::string modelId = trim(spec.substr(sep + 1));
+            if (providerId.empty() || modelId.empty())
+                return failStudioContext("--model 的 provider 或 model 为空，未运行任务");
+            const Provider* provider = config.provider(providerId);
+            if (!provider)
+                return failStudioContext("附带图片的 Provider 不存在: \"" + providerId + "\"，未运行任务");
+            if (!provider->acceptsVision())
+                return failStudioContext("附带图片的 Provider 不支持图片: \"" + providerId +
+                                         "\"（需要 vision/both），未运行任务");
+            if (std::find(provider->models.begin(), provider->models.end(), modelId) ==
+                provider->models.end())
+                return failStudioContext("附带图片的模型不在该 Provider 目录中: \"" + modelId +
+                                         "\"，未运行任务");
+            const std::string normalized = providerId + "/" + modelId;
+            if (!modelOverride.empty() && modelOverride != normalized &&
+                modelOverride != providerId + ":" + modelId)
+                fprintf(stderr, "%s\n",
+                        col("[警告] 附带图片使用 --model " + normalized + "，忽略 --model-override " +
+                                modelOverride,
+                            kYellow)
+                            .c_str());
+            modelOverride = normalized;
+            // The provider/model spec is not a route name; use the explicit
+            // override for planning and keep the normal chat route for <vlm>.
+            modelTask = "chat";
+            if (!studioEvents)
+                printf("Studio 图片: %zu 张（校验通过，仅首次模型请求附加）\n", studioImages.size());
+        }
+    }
     const int code = runAgent(config, goal, dryRun, noVision, enableAudio, gameMode, maxSteps,
                               modelTask, effectiveProfile, onlyPlugin, thinkLevel, printStats,
                               visionBudget, &mcpManager, modelOverride, archivePath, recallQuery, studioEvents,
-                              studioEvents && cancelOnStdinClose);
+                              studioEvents && cancelOnStdinClose, desktopWorkflow, recentTurns,
+                              studioImages, pointerWindowTitle, codingWorkspace, allowWorkspaceWrite,
+                              permissionModeText, explicitPermissionMode);
     mcpManager.stopAll();
     RuntimeLog::instance().shutdown();
     Logger::instance().shutdown();

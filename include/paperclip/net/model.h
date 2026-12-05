@@ -25,11 +25,19 @@ struct ChatReply {
     // Used by the agent loop for error classification instead of probing /models.
     int httpStatus = 0;
     std::string errorBody;  // non-2xx body head (up to 2000 bytes), safe to log
+    bool hasPromptTokens = false;
+    bool hasCompletionTokens = false;
+    int cachedTokens = -1;
 };
 
+// Parses one non-streaming chat-completion body into a ChatReply: message.content
+// (string or content-parts array), falling back to reasoning_content when the
+// gateway leaves content empty, plus finish_reason/usage. Returns false on a
+// malformed body and fills reply.error.
+bool parseChatCompletionBody(const std::string& rawBody, ChatReply& reply);
+
 class ModelClient {
-public:
-    explicit ModelClient(const ModelConfig& config) : config_(config) {}
+public:    explicit ModelClient(const ModelConfig& config) : config_(config) {}
 
     // Provider-specific request cap (e.g. Zhipu chat endpoints reject max_tokens > 1024).
     static int effectiveMaxTokens(const ModelConfig& config, int requested);

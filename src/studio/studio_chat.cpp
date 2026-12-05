@@ -613,6 +613,32 @@ void appendAssistantOutput(const std::string& text) {
     if (!trim(cleaned).empty()) appendEntry(makeEntry(ChatRole::Assistant, trim(cleaned)));
 }
 
+namespace {
+// One blocking bridge for every agent thread in the Studio: the main runtime and
+// every sub-agent share the same modal, so a sub-agent cannot act without the same
+// approval the operator gives the main run.
+AgentRuntime::PermissionAskFn studioPermissionAskHook() {
+    return [](const PermissionRequest& request) -> std::string {
+        StudioChat& c = studioChat();
+        {
+            std::lock_guard<std::mutex> lock(c.askMutex);
+            c.permissionRequest = request;
+            c.permissionAnswer.clear();
+            c.permissionPending = true;
+        }
+        std::unique_lock<std::mutex> lock(c.askMutex);
+        c.askCv.wait_for(lock, std::chrono::seconds(300), [&c] {
+            return !c.permissionPending || c.stopRequested.load();
+        });
+        std::string answer = c.permissionAnswer;
+        c.permissionPending = false;
+        c.permissionRequest = PermissionRequest{};
+        // No answer (stop pressed, window closing, timeout) must leave the tool blocked.
+        return answer.empty() ? "deny" : answer;
+    };
+}
+}  // namespace
+
 void startRun(StudioApp& app, const std::string& goal) {
     StudioChat& chat = studioChat();
     if (chat.running.load()) {
@@ -867,6 +893,9 @@ void startRun(StudioApp& app, const std::string& goal) {
         c.askQuestion.clear();
         return answer.empty() ? "(no answer / timeout)" : answer;
     });
+    // Tool permissions ask through the structured hook, so the operator gets three
+    // buttons instead of having to type "y".
+    runtime->setPermissionAskHook(studioPermissionAskHook());
     chat.hudGoal = goal;
 
     AgentOptions options;
@@ -1355,6 +1384,10 @@ void studioPermissionsLoad() {
     chat.permissions.policy.allowFileWrite = config.optBool("allow_file_write", true);
     chat.permissions.requireApprovalForUi = config.optBool("require_approval_ui", false);
     chat.permissions.requireApprovalForShell = config.optBool("require_approval_shell", false);
+    // The level decides what asks first; the switches above can only tighten it.
+    chat.permissions.policy.mode = defaultPermissionMode();
+    const std::string modeText = trim(config.optStr("permission_mode", ""));
+    if (!modeText.empty()) parsePermissionMode(modeText, &chat.permissions.policy.mode);
     chat.permissions.policy.denied.clear();
     for (const std::string& name : split(config.optStr("deny_tools"), ',')) {
         std::string entry = trim(name);
@@ -1382,6 +1415,7 @@ void studioPermissionsSave(std::string* error) {
     config.setOption("require_approval_ui", chat.permissions.requireApprovalForUi ? "1" : "0");
     config.setOption("require_approval_shell",
                      chat.permissions.requireApprovalForShell ? "1" : "0");
+    config.setOption("permission_mode", permissionModeName(chat.permissions.policy.mode));
     std::string denied;
     for (const std::string& name : chat.permissions.policy.denied) {
         if (!denied.empty()) denied += ",";
@@ -1774,6 +1808,7 @@ void studioChatInit(StudioApp& app) {
     if (!chat.container && app.visionOrNull()) {
         chat.container = std::make_unique<AgentContainer>(app.config(), *chat.tools,
                                                           app.visionOrNull());
+        chat.container->setPermissionAskHook(studioPermissionAskHook());
     }
     PC_LOGI("studio", "chat workbench ready (workspace=%s, session=%s, demo=%d)",
             chat.workspace.c_str(), chat.sessionId.c_str(), chat.demoMode ? 1 : 0);
@@ -1986,6 +2021,20 @@ void studioChatSubmitAsk(const std::string& answer) {
     }
     chat.askCv.notify_all();
     PC_LOGI("studio", "ask answered: %s", truncateUtf8(answer, 80).c_str());
+}
+
+void studioChatSubmitPermission(const std::string& answer) {
+    StudioChat& chat = studioChat();
+    const std::string normalized = trim(answer);
+    const std::string effective =
+        normalized == "allow" || normalized == "allow-always" ? normalized : std::string("deny");
+    {
+        std::lock_guard<std::mutex> lock(chat.askMutex);
+        chat.permissionAnswer = effective;
+        chat.permissionPending = false;
+    }
+    chat.askCv.notify_all();
+    PC_LOGI("studio", "permission answered: %s", effective.c_str());
 }
 
 void studioChatStop(StudioApp& app) {
@@ -3894,6 +3943,7 @@ void drawSubAgentDialog(StudioApp& app) {
                 }
                 chat.container = std::make_unique<AgentContainer>(app.config(), *chat.tools,
                                                                  app.visionOrNull());
+                chat.container->setPermissionAskHook(studioPermissionAskHook());
             }
             std::string name = chat.agentName;
             std::string role = chat.agentRole[0] ? chat.agentRole : "build";
@@ -3925,7 +3975,82 @@ void drawSubAgentDialog(StudioApp& app) {
     }
 }
 
+// A pending tool permission blocks the agent thread, so this modal must be answered
+// (or the run stopped). Closing it without answering denies: fail closed.
+void drawPermissionDialog(StudioApp& app) {
+    (void)app;
+    StudioChat& chat = studioChat();
+    if (!chat.permissionPending) {
+        if (chat.askDialogOpen && ImGui::IsPopupOpen("##permission_dialog")) {
+            ImGui::ClosePopupToLevel(0, false);
+        }
+        chat.askDialogOpen = false;
+        return;
+    }
+    if (!chat.askDialogOpen) {
+        ImGui::OpenPopup("##permission_dialog");
+        chat.askDialogOpen = true;
+    }
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 0.0f));
+    const bool open = ImGui::BeginPopupModal("##permission_dialog", nullptr,
+                                             ImGuiWindowFlags_AlwaysAutoResize |
+                                                 ImGuiWindowFlags_NoSavedSettings);
+    if (!open) {
+        // The popup was dismissed from outside (Escape): treat it as a refusal.
+        chat.askDialogOpen = false;
+        studioChatSubmitPermission("deny");
+        return;
+    }
+    const PermissionRequest request = chat.permissionRequest;
+    ImGui::PushFont(theme::fonts().title);
+    ImGui::TextUnformatted("Paperclip 需要你的授权");
+    ImGui::PopFont();
+    ImGui::Separator();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme::kWarn));
+    ImGui::TextUnformatted((std::string(permissionKindName(request.kind)) + " · " +
+                            request.tool)
+                               .c_str());
+    ImGui::PopStyleColor();
+    if (!request.target.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme::kTextDim));
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(("目标: " + truncateUtf8(request.target, 300)).c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
+    if (!request.reason.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(request.reason.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme::kTextDim));
+    ImGui::TextUnformatted(("当前权限档: " + permissionModeName(request.mode)).c_str());
+    ImGui::PopStyleColor();
+    ImGui::Separator();
+    if (theme::primaryButton("允许一次", ImVec2(120.0f, 30.0f))) {
+        chat.askDialogOpen = false;
+        studioChatSubmitPermission("allow");
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (theme::ghostButton("一直允许", ImVec2(120.0f, 30.0f))) {
+        chat.askDialogOpen = false;
+        studioChatSubmitPermission("allow-always");
+        ImGui::CloseCurrentPopup();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("本次运行内，同类动作不再询问（不会写入配置文件）");
+    ImGui::SameLine();
+    if (theme::ghostButton("拒绝", ImVec2(100.0f, 30.0f))) {
+        chat.askDialogOpen = false;
+        studioChatSubmitPermission("deny");
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 // =========================================================== right tabs ====
+
 namespace {
 
 class VisionPanel : public StudioPanels {
@@ -4061,16 +4186,48 @@ std::unique_ptr<StudioPanels> createPermissionsPanel() {
 }
 std::unique_ptr<StudioPanels> createFilesPanel() { return std::make_unique<FilesPanelImpl>(); }
 
+// One axis, four levels. Labels say what the level asks about, because that is the
+// only thing the level changes: it never removes a tool from the run.
+void studioPermissionModeCombo() {
+    StudioPermissions& permissions = studioChat().permissions;
+    struct Entry {
+        PermissionMode mode;
+        const char* label;
+    };
+    static const Entry entries[] = {
+        {PermissionMode::ReadOnly, "只读（写入/命令/点击都先问）"},
+        {PermissionMode::Workspace, "工作区内（命令/点击/越界写入先问）"},
+        {PermissionMode::AutoReview, "自动审查（只问命令和越界写入）"},
+        {PermissionMode::Full, "完全权限（不询问）"},
+    };
+    const char* current = entries[2].label;
+    for (const Entry& entry : entries) {
+        if (permissions.policy.mode == entry.mode) current = entry.label;
+    }
+    ImGui::SetNextItemWidth(260.0f);
+    if (ImGui::BeginCombo("##permission_mode", current)) {
+        for (const Entry& entry : entries) {
+            const bool selected = permissions.policy.mode == entry.mode;
+            if (ImGui::Selectable(entry.label, selected)) permissions.policy.mode = entry.mode;
+            if (selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("权限档");
+}
+
 void drawPermissionsPanel(StudioApp& app) {
     StudioChat& chat = studioChat();
     StudioPermissions& permissions = chat.permissions;
     theme::sectionTitle("工具权限");
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme::kTextDim));
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted("权限在每次 Agent 运行时通过 ToolContext::policy 生效，"
-                           "保存到 Public/config.json 的 permissions 段。");
+    ImGui::TextUnformatted("权限档决定哪些动作先问你，不让任何工具消失；下面的开关只能叠加更严格的限制。"
+                           "设置保存到 Public/config.json 的 permissions 段。");
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
+    studioPermissionModeCombo();
     ImGui::Checkbox("允许 UI 动作（点击/输入/滚动）", &permissions.policy.allowUi);
     ImGui::Checkbox("允许 Shell 命令（run）", &permissions.policy.allowShell);
     ImGui::Checkbox("允许写文件（write/edit/delete）", &permissions.policy.allowFileWrite);

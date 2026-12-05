@@ -236,6 +236,42 @@ std::string DescribeRegionLocal(VisionEngine* engine, const RectI& region, bool 
 // ---------------------------------------------------------------------------
 // Capture (engine first, GDI fallback) - caller must hold CaptureMutex()
 // ---------------------------------------------------------------------------
+// Turn a window-capture status into a fail-closed, human-readable reason. The
+// "未截取桌面" / "未发送视觉数据" wording is load-bearing: tests and the agent
+// both rely on it to prove no unscoped desktop pixels were used or uploaded.
+std::string WindowCaptureErrorMessage(const platform::WindowCaptureResult& capture) {
+    const char* reason = "";
+    switch (capture.status) {
+        case platform::WindowCaptureStatus::InvalidRequest:
+            reason = "窗口参数无效";
+            break;
+        case platform::WindowCaptureStatus::WindowUnavailable:
+            reason = "窗口不可见、已最小化、无响应或进程不匹配";
+            break;
+        case platform::WindowCaptureStatus::InvalidBounds:
+            reason = "窗口尺寸无效或过大";
+            break;
+        case platform::WindowCaptureStatus::WindowChanged:
+            reason = "截图期间窗口已移动、关闭或身份变化";
+            break;
+        case platform::WindowCaptureStatus::PrintFailed:
+            reason = "PrintWindow 绘制失败或绘制区域不足一半";
+            break;
+        case platform::WindowCaptureStatus::BlankImage:
+            reason = "PrintWindow 只返回空白/纯白画面（可能是 GPU 合成窗口），画面不可用";
+            break;
+        case platform::WindowCaptureStatus::AllocationFailed:
+            reason = "窗口截图像素分配失败";
+            break;
+        case platform::WindowCaptureStatus::Ok:
+            break;
+    }
+    std::string message = std::string("指定窗口无法截图：") + reason +
+                          "；未截取桌面，未发送视觉数据。";
+    if (!capture.detail.empty()) message += " [" + capture.detail + "]";
+    return message;
+}
+
 bool CaptureLocked(VisionEngine* engine, const VlmQuery& query, Image& out, RectI& capturedRegion,
                    std::string& err, WindowEvidence* evidence = nullptr) {
     if (evidence) *evidence = {};
@@ -244,32 +280,44 @@ bool CaptureLocked(VisionEngine* engine, const VlmQuery& query, Image& out, Rect
     capturedRegion = {};
     if (query.windowHandle || query.windowPid) {
         const double captureStarted = nowMs();
-        out = platform::captureWindowGdi(query.windowHandle, query.windowPid, capturedRegion);
-        const RectI windowBounds = capturedRegion;
-        if (!out.empty() && !requested.empty()) {
-            const RectI clipped = capturedRegion.intersect(requested);
-            if (!(clipped == requested) || clipped.empty()) out = Image();
-            else out = out.crop(RectI(clipped.x - capturedRegion.x, clipped.y - capturedRegion.y,
-                                      clipped.w, clipped.h));
-            capturedRegion = clipped;
+        platform::WindowCaptureResult capture =
+            platform::captureWindowGdiEx(query.windowHandle, query.windowPid);
+        if (capture.status != platform::WindowCaptureStatus::Ok || capture.image.empty()) {
+            err = WindowCaptureErrorMessage(capture);
+            return false;
         }
-        if (!out.empty()) {
-            if (evidence) {
-                uint64_t fingerprint = 14695981039346656037ull;
-                const size_t rowBytes = static_cast<size_t>(out.width()) * out.channels();
-                for (int y = 0; y < out.height(); ++y) {
-                    const uint8_t* row = out.row(y);
-                    for (size_t x = 0; x < rowBytes; ++x)
-                        fingerprint = (fingerprint ^ row[x]) * 1099511628211ull;
-                }
-                *evidence = {query.windowHandle, query.windowPid, windowBounds,
-                             capturedRegion, fingerprint, captureStarted};
+        const RectI windowBounds = capture.bounds;
+        out = std::move(capture.image);
+        capturedRegion = windowBounds;
+        if (!requested.empty()) {
+            const RectI clipped = windowBounds.intersect(requested);
+            if (clipped.empty() || !(clipped == requested)) {
+                out = Image();
+                capturedRegion = {};
+                err = "指定窗口截图区域超出窗口范围；未截取桌面，未发送视觉数据。";
+                return false;
             }
-            return true;
+            out = out.crop(RectI(clipped.x - windowBounds.x, clipped.y - windowBounds.y, clipped.w,
+                                 clipped.h));
+            capturedRegion = clipped;
+            if (out.empty()) {
+                capturedRegion = {};
+                err = "指定窗口截图区域裁剪失败；未截取桌面，未发送视觉数据。";
+                return false;
+            }
         }
-        capturedRegion = {};
-        err = "指定窗口无法截图或区域超出窗口；未截取桌面。";
-        return false;
+        if (evidence) {
+            uint64_t fingerprint = 14695981039346656037ull;
+            const size_t rowBytes = static_cast<size_t>(out.width()) * out.channels();
+            for (int y = 0; y < out.height(); ++y) {
+                const uint8_t* row = out.row(y);
+                for (size_t x = 0; x < rowBytes; ++x)
+                    fingerprint = (fingerprint ^ row[x]) * 1099511628211ull;
+            }
+            *evidence = {query.windowHandle, query.windowPid, windowBounds, capturedRegion,
+                         fingerprint, captureStarted};
+        }
+        return true;
     }
     capturedRegion = requested;
     if (engine && engine->ready()) {
@@ -1073,6 +1121,29 @@ std::string CollapseSnippet(const std::string& raw, size_t maxLen) {
     return out;
 }
 
+// A chat-only model cannot see the screen. Some OpenAI-compatible gateways accept
+// the image anyway and answer from the prompt alone, which produces confident and
+// completely fabricated descriptions ("窗口标题是：Claude。有弹窗…") that the agent
+// then acts on. Observed live with deepseek-v4-pro behind api.ginka.cloud.
+bool LooksTextOnlyModelName(const std::string& rawName) {
+    const std::string name = LowerAscii(rawName);
+    if (name.empty()) return false;
+    static const char* kVisionMarkers[] = {"vl",      "vision",  "-v-",    "4.5v",   "4.6v",
+                                           "4v",      "gpt-4o",  "gpt-4.1", "o3",    "o4",
+                                           "claude",  "gemini",  "llava",  "pixtral", "internvl",
+                                           "qvq",     "glm-4.1v", "glm-4v"};
+    for (const char* marker : kVisionMarkers)
+        if (name.find(marker) != std::string::npos) return false;
+    static const char* kTextFamilies[] = {"deepseek-chat", "deepseek-reasoner", "deepseek-v3",
+                                          "deepseek-v4",  "glm-4.5",           "glm-4.6",
+                                          "glm-4.7",      "glm-5",             "qwen-max",
+                                          "qwen-plus",    "qwen-turbo",        "moonshot-v1",
+                                          "kimi-k2",      "gpt-3.5",           "text-davinci"};
+    for (const char* family : kTextFamilies)
+        if (name.find(family) != std::string::npos) return true;
+    return false;
+}
+
 // Turn an HTTP status + body into an actionable Chinese error (user-facing).
 std::string ClassifyHttpError(long status, const std::string& body, const std::string& endpoint) {
     const std::string detail = CollapseSnippet(body, 240);
@@ -1477,6 +1548,31 @@ VlmAnswer VisionModelClient::ask(const VlmQuery& query) {
         return answer;
     }
 
+    // ---- a text-only model must never be asked to look at the screen ------
+    if (model && LooksTextOnlyModelName(model->model)) {
+        const std::string reason =
+            "配置的视觉模型 \"" + model->model +
+            "\" 看起来是纯文本模型，看不到画面；部分网关仍会返回凭空的「描述」。"
+            "请在 设置→API 把 vision 指向真正的视觉模型（glm-4.6v-flash / qwen-vl-max / gemini 等），"
+            "或留空改用本地 OCR/UIA；已按本地视觉处理";
+        VlmAnswer local =
+            MakeLocalFallbackAnswer(engine_, image, capturedRegion, query, hints, reason, tStart);
+        if (local.ok) {
+            std::lock_guard<std::mutex> lock(CostMutex());
+            costStats_.localAnswers++;
+            std::lock_guard<std::mutex> el(ErrorMutex());
+            lastError_ = reason;
+            local.windowEvidence = answer.windowEvidence;
+            return local;
+        }
+        answer.error = reason + (local.error.empty() ? "" : "；本地引擎不可用: " + local.error);
+        answer.latencyMs = nowMs() - tStart;
+        std::lock_guard<std::mutex> el(ErrorMutex());
+        lastError_ = answer.error;
+        PC_LOGW(kTag, "ask text-only model refused: %s", model->model.c_str());
+        return answer;
+    }
+
     // ---- fast offline check for a local llama-server --------------------
     // Never wait for the full HTTP timeout when the local service is simply down.
     if (model && IsLocalEndpoint(model->baseUrl) &&
@@ -1603,6 +1699,9 @@ VlmAnswer VisionModelClient::ask(const VlmQuery& query) {
             lastFailure += " | " + reply.rawJson.substr(0, 200);
         PC_LOGW(kTag, "ask model=%s attempt %d/2 failed: %s", answer.model.c_str(), attempts,
                 lastFailure.c_str());
+        // Retrying the same request cannot fix an invalid image, model, or credential.
+        if (reply.status >= 400 && reply.status < 500 &&
+            reply.status != 408 && reply.status != 429) break;
         if (attempt == 0) sleepMs(200);
     }
     if (!reply.ok || trim(reply.text).empty()) {
@@ -1659,6 +1758,31 @@ VlmAnswer VisionModelClient::ask(const VlmQuery& query) {
             maxTokens, query.cachePrompt ? 1 : 0, (int)reply.text.size(),
             (int)answer.text.size());
     return answer;
+}
+
+WindowEvidence VisionModelClient::captureWindowEvidence(void* hwnd, uint32_t pid,
+                                                        const RectI& region, Image& image,
+                                                        std::string* error) {
+    image = {};
+    if (error) error->clear();
+    if (!hwnd || !pid) {
+        if (error) *error = "指定窗口无法截图：窗口参数无效；未截取桌面，未发送视觉数据。";
+        return {};
+    }
+    std::lock_guard<std::mutex> lock(CaptureMutex());
+    VlmQuery query;
+    query.windowHandle = hwnd;
+    query.windowPid = pid;
+    query.region = region;
+    RectI captured;
+    std::string localError;
+    std::string& captureError = error ? *error : localError;
+    WindowEvidence evidence;
+    if (!CaptureLocked(nullptr, query, image, captured, captureError, &evidence)) {
+        image = {};
+        return WindowEvidence{};
+    }
+    return evidence;
 }
 
 WindowEvidenceCheck VisionModelClient::verifyWindowEvidence(const WindowEvidence& evidence,

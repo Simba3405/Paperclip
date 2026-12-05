@@ -455,6 +455,24 @@ void runShellCancellationTests() {
     const auto normal = platform::runCommand("cmd /c echo finished", 3000);
     check(normal.launched && normal.exitCode == 0 && normal.stdoutText.find("finished") != std::string::npos,
           "normal output and exit preserved");
+
+    const auto child = platform::runCommand(
+        "powershell.exe -NoProfile -NonInteractive -Command \""
+        "$p = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c ping -n 15 127.0.0.1 > nul' "
+        "-WindowStyle Hidden -PassThru; if ($p.HasExited) { exit 2 }; Write-Output ('child=' + $p.Id)\"", 6000);
+    const auto marker = child.stdoutText.find("child=");
+    const DWORD pid = marker == std::string::npos ? 0 :
+        static_cast<DWORD>(std::strtoul(child.stdoutText.c_str() + marker + 6, nullptr, 10));
+    check(child.launched && child.exitCode == 0 && pid != 0,
+          "child is alive inside a successful shell command", child.stdoutText);
+    if (pid) {
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        const DWORD openError = process ? ERROR_SUCCESS : GetLastError();
+        const bool exited = process ? WaitForSingleObject(process, 1000) == WAIT_OBJECT_0 :
+                                      openError == ERROR_INVALID_PARAMETER;
+        if (process) CloseHandle(process);
+        check(exited, "ordinary shell completion cleans up the still-running descendant");
+    }
 }
 
 void runFileToolTests() {

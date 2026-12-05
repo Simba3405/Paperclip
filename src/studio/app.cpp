@@ -1023,6 +1023,7 @@ void drawStudioUi(StudioApp& app, StudioBackend* b) {
     app.drawStatusBar();
     theme::drawToasts();
     drawSubAgentDialog(app);
+    drawPermissionDialog(app);
     drawAgentDetailWindow(app);
     studioDrawTokenDashboard(app);
     studioDrawSettingsModal(app);

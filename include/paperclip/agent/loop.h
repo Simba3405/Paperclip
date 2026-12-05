@@ -46,12 +46,18 @@ struct AgentOptions {
     // Strategy: prefer command-line / file tools; only fall back to UI automation
     // when there is no CLI way to do the job.
     bool cliFirst = true;
+    bool desktopWorkflow = false;
+    std::string codingWorkspace;  // Explicit canonical workspace; empty disables coding mode.
     // Game / real-time serial mode: local fast loop (templates+rules) instead of
     // one model round-trip per action.
     bool gameMode = false;
     int retriesPerAction = 2;
     int historyTokenBudget = 12000;
     std::vector<std::string> recentUserTurns;  // oldest first, excludes current request
+    // One-shot Studio image evidence (base64 PNG, already validated by the CLI).
+    // Attached to the first user turn of the first model request only; never
+    // copied into Conversation, the archive, logs, screenshots or reviewer calls.
+    std::vector<ChatImage> studioImages;
     std::filesystem::path historyArchivePath; // opt-in; caller selects the session database
     std::string historyRecallQuery;          // opt-in literal lookup in that database
     bool streamOutput = false;
@@ -78,6 +84,8 @@ struct AgentOptions {
     // Prefer UIA Invoke/ValuePattern (no physical cursor move, no focus steal) and
     // PostMessage-based clicks; screenshots via DXGI/PrintWindow. Default on.
     bool backgroundMode = true;
+    // Opt-in mode for one exact, visible native top-level window per run.
+    std::string pointerWindowTitle;
 };
 
 // One model / vision / local-sense call for the token-usage dashboard.
@@ -93,6 +101,10 @@ struct UsageEvent {
     bool cacheHit = false;
     bool local = false;          // local OCR/UIA/describe (tokens = none)
     double costUsd = 0;          // estimated from config pricing (0 when unknown)
+    bool hasPromptTokens = false;
+    bool hasCompletionTokens = false;
+    bool hasCachedTokens = false;
+    bool estimatedTokens = false;
 };
 
 struct AgentCallbacks {
@@ -161,6 +173,15 @@ public:
     void setAskHook(AskFn fn) { askHook_ = std::move(fn); }
     AskFn& askHook() { return askHook_; }
 
+    // Permission hook: the gate hands over the whole request (tool, impact class,
+    // target, why the level asks) so the front-end can offer "allow once / always /
+    // deny" instead of guessing from a question string. Returns the same answer
+    // vocabulary as the text hook: "allow", "allow-always", "deny" ("" = deny).
+    // Falls back to askHook_ when unset, so a plain text front-end keeps working.
+    using PermissionAskFn = std::function<std::string(const PermissionRequest& request)>;
+    void setPermissionAskHook(PermissionAskFn fn) { permissionAskHook_ = std::move(fn); }
+    PermissionAskFn& permissionAskHook() { return permissionAskHook_; }
+
     // Model hook: when set, replaces the remote model client (offline tests,
     // benchmarks with scripted model behaviour, local model backends).
     // Receives the full conversation and returns the assistant reply text.
@@ -211,6 +232,7 @@ private:
     SpawnFn spawnHook_;
     DelegateFn delegateHook_;
     AskFn askHook_;
+    PermissionAskFn permissionAskHook_;
     ChatFn chatHook_;
     std::atomic<bool> stopRequested_{false};
     AgentState state_ = AgentState::Idle;

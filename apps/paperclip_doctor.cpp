@@ -474,7 +474,8 @@ std::string findLocalAiDir() {
     candidates.push_back(exeDir + "local_ai\\");             // bundled portable: <dist>\local_ai next to exe
     candidates.push_back(exeDir + "..\\..\\..\\local_ai\\");  // build\bin -> repo\..\local_ai
     candidates.push_back(exeDir + "..\\..\\local_ai\\");
-    candidates.push_back("D:\\paperclip_project\\local_ai\\");
+    const char* home = getenv("USERPROFILE");
+    if (home && *home) candidates.push_back(std::string(home) + "\\Paperclip\\local_ai\\");
     for (const auto& c : candidates) {
         if (dirExists(c)) return c;
     }

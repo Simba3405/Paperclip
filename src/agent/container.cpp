@@ -79,6 +79,11 @@ AgentOptions subAgentOptions(const Config& config, const std::string& role,
 
 ToolPolicy policyFromConfig(const Config& config) {
     ToolPolicy policy;
+    // One mode decides what the run may do; the legacy booleans below are kept as an
+    // additive restriction for existing config files and Studio panels.
+    const std::string modeText = config.optStr("permission_mode", "");
+    if (!modeText.empty() && !parsePermissionMode(modeText, &policy.mode))
+        policy.mode = defaultPermissionMode();
     const std::string denied = config.optStr("deny_tools", "");
     for (auto& raw : split(denied, ',')) {
         const std::string name = toLower(trim(raw));
@@ -97,7 +102,8 @@ std::shared_ptr<AgentRuntime> makeSubRuntime(const Config& config, ToolRegistry&
                                              VisionEngine* vision, AgentContainer* container,
                                              const std::string& name, const std::string& role,
                                              const AgentRuntime::ChatFn& chatHook,
-                                             const AgentRuntime::AskFn& askHook) {
+                                             const AgentRuntime::AskFn& askHook,
+                                             const AgentRuntime::PermissionAskFn& permissionAskHook) {
     auto runtime = std::make_shared<AgentRuntime>(config, tools, vision);
     runtime->toolContext().agentName = name;
     runtime->toolContext().agentRole = role;
@@ -106,6 +112,7 @@ std::shared_ptr<AgentRuntime> makeSubRuntime(const Config& config, ToolRegistry&
     runtime->toolContext().config = &config;
     if (chatHook) runtime->setChatHook(chatHook);
     if (askHook) runtime->setAskHook(askHook);
+    if (permissionAskHook) runtime->setPermissionAskHook(permissionAskHook);
     runtime->setSpawnHook([container](const std::string& n, const std::string& r,
                                       const std::string& g, bool ui) {
         return container->spawn(n, r, g, ui);
@@ -289,7 +296,7 @@ std::string AgentContainer::spawn(const std::string& name, const std::string& ro
         entry->state = AgentState::Running;  // set before the thread starts (join() safety)
         entry->busy = true;
         entry->runtime = makeSubRuntime(config_, tools_, vision_, this, entry->name, entry->role,
-                                        chatHook_, askHook_);
+                                        chatHook_, askHook_, permissionAskHook_);
         // Keep bus inbox registered early so team broadcasts reach this agent.
         bus_.take(key, 0);
         agents_[key] = entry;

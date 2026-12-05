@@ -2,7 +2,7 @@
 Add-Type -AssemblyName System.Drawing
 $ErrorActionPreference = "Stop"
 
-$resultFile = "D:\paperclip_project\paperclip\UserData\captcha_result.txt"
+$resultFile = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'UserData\captcha_result.txt')
 Remove-Item $resultFile -Force -ErrorAction SilentlyContinue
 
 # random 4-char captcha, keep away from ambiguous chars

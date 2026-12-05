@@ -12,6 +12,7 @@
 //     view drops only the in-memory ring; the host model is never touched.
 //   * No environment variables are read or written; no config persistence.
 #include "team_panel.h"
+#include "i18n.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -52,6 +53,8 @@
 #include <algorithm>
 #include <utility>
 
+namespace i18n = pc::qtstudio;
+
 namespace pc::qtstudio {
 namespace {
 
@@ -79,12 +82,12 @@ QString dateTimeLabel(qint64 timestampMs) {
 
 QString stateLabel(TeamMemberState state) {
     switch (state) {
-        case TeamMemberState::Running: return QStringLiteral("运行中");
-        case TeamMemberState::Waiting: return QStringLiteral("等待中");
-        case TeamMemberState::Done:    return QStringLiteral("已完成");
-        case TeamMemberState::Failed:  return QStringLiteral("失败");
+        case TeamMemberState::Running: return i18n::tr("运行中", "Running");
+        case TeamMemberState::Waiting: return i18n::tr("等待中", "Waiting");
+        case TeamMemberState::Done:    return i18n::tr("已完成", "Done");
+        case TeamMemberState::Failed:  return i18n::tr("失败", "Failed");
         case TeamMemberState::Idle:
-        default:                       return QStringLiteral("空闲");
+        default:                       return i18n::tr("空闲", "Idle");
     }
 }
 
@@ -101,12 +104,12 @@ QColor stateColor(TeamMemberState state) {
 
 QString eventKindLabel(TeamEventKind kind) {
     switch (kind) {
-        case TeamEventKind::Tool:   return QStringLiteral("工具");
-        case TeamEventKind::Status: return QStringLiteral("状态");
-        case TeamEventKind::Board:  return QStringLiteral("黑板");
-        case TeamEventKind::System: return QStringLiteral("系统");
+        case TeamEventKind::Tool:   return i18n::tr("工具", "Tool");
+        case TeamEventKind::Status: return i18n::tr("状态", "Status");
+        case TeamEventKind::Board:  return i18n::tr("黑板", "Board");
+        case TeamEventKind::System: return i18n::tr("系统", "System");
         case TeamEventKind::Message:
-        default:                    return QStringLiteral("消息");
+        default:                    return i18n::tr("消息", "Message");
     }
 }
 
@@ -171,12 +174,12 @@ bool SafePluginCatalog::policyAllows(const QString& directory, const QString& id
     const QString normalized = QDir::fromNativeSeparators(directory);
     const QString lowerId = id.toLower();
     if (hasMcp) {
-        if (reason) *reason = QStringLiteral("MCP 外部程序");
+        if (reason) *reason = i18n::tr("MCP 外部程序", "MCP server");
         return false;
     }
     if (normalized.contains(QStringLiteral("/fixtures/")) ||
         normalized.endsWith(QStringLiteral("/fixtures")) || lowerId.startsWith(QStringLiteral("fixtures"))) {
-        if (reason) *reason = QStringLiteral("测试 fixture");
+        if (reason) *reason = i18n::tr("测试 fixture", "Test fixture");
         return false;
     }
     for (const QString& cap : capabilities) {
@@ -184,12 +187,12 @@ bool SafePluginCatalog::policyAllows(const QString& directory, const QString& id
         if (c == QStringLiteral("security") || c == QStringLiteral("recon") ||
             c == QStringLiteral("port-scan") || c == QStringLiteral("web-probe") ||
             c == QStringLiteral("exploit") || c == QStringLiteral("penetration")) {
-            if (reason) *reason = QStringLiteral("安全/侦察能力");
+            if (reason) *reason = i18n::tr("安全/侦察能力", "Security / recon capability");
             return false;
         }
     }
     if (lowerId == QStringLiteral("openhacker")) {
-        if (reason) *reason = QStringLiteral("安全工具箱");
+        if (reason) *reason = i18n::tr("安全工具箱", "Security toolkit");
         return false;
     }
     return true;
@@ -205,7 +208,7 @@ void SafePluginCatalog::reload() {
     }
     QDir root(rootPath);
     if (!root.exists()) {
-        m_state.summary.hiddenReasons.append(QStringLiteral("插件目录不存在"));
+        m_state.summary.hiddenReasons.append(i18n::tr("插件目录不存在", "Plug-in folder not found"));
         return;
     }
 
@@ -230,7 +233,7 @@ void SafePluginCatalog::reload() {
                 if (QFileInfo(fixture.absoluteFilePath() + QStringLiteral("/plugin.json")).isFile()) {
                     ++total;
                     ++hidden;
-                    ++hiddenByReason[QStringLiteral("测试 fixture")];
+                    ++hiddenByReason[i18n::tr("测试 fixture", "Test fixture")];
                 }
             }
             continue;
@@ -243,7 +246,7 @@ void SafePluginCatalog::reload() {
         QFile manifest(manifestInfo.absoluteFilePath());
         if (!manifest.open(QIODevice::ReadOnly)) {
             ++invalid;
-            ++hiddenByReason[QStringLiteral("清单不可读")];
+            ++hiddenByReason[i18n::tr("清单不可读", "Manifest unreadable")];
             continue;
         }
         QJsonParseError parseError{};
@@ -251,7 +254,7 @@ void SafePluginCatalog::reload() {
         manifest.close();
         if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
             ++invalid;
-            ++hiddenByReason[QStringLiteral("清单 JSON 无效")];
+            ++hiddenByReason[i18n::tr("清单 JSON 无效", "Invalid manifest JSON")];
             continue;
         }
         const QJsonObject doc = document.object();
@@ -284,17 +287,17 @@ void SafePluginCatalog::reload() {
         QString reason;
         if (!policyAllows(dirPath, entry.id, entry.capabilities, entry.hasMcp, &reason)) {
             ++hidden;
-            ++hiddenByReason[reason.isEmpty() ? QStringLiteral("策略隐藏") : reason];
+            ++hiddenByReason[reason.isEmpty() ? i18n::tr("策略隐藏", "Hidden by policy") : reason];
             continue;
         }
 
         entry.toggleAllowed = true;
         if (entry.hasMcp) {
             entry.toggleAllowed = false;
-            entry.toggleBlockedReason = QStringLiteral("MCP 外部程序");
+            entry.toggleBlockedReason = i18n::tr("MCP 外部程序", "MCP server");
         } else if (entry.integrationCount > 0) {
             entry.toggleAllowed = false;
-            entry.toggleBlockedReason = QStringLiteral("含外部集成脚本");
+            entry.toggleBlockedReason = i18n::tr("含外部集成脚本", "Contains external integration scripts");
         } else {
             for (const QString& cap : entry.capabilities) {
                 const QString lower = cap.toLower();
@@ -302,22 +305,22 @@ void SafePluginCatalog::reload() {
                     lower == QStringLiteral("port-scan") || lower == QStringLiteral("web-probe") ||
                     lower == QStringLiteral("exploit") || lower == QStringLiteral("penetration")) {
                     entry.toggleAllowed = false;
-                    entry.toggleBlockedReason = QStringLiteral("安全/攻击性能力");
+                    entry.toggleBlockedReason = i18n::tr("安全/攻击性能力", "Security / offensive capability");
                     break;
                 }
             }
         }
         if (entry.allowShell) {
-            entry.safetyNotes.append(QStringLiteral("清单含 shell 权限：本视图不执行任何命令"));
+            entry.safetyNotes.append(i18n::tr("清单含 shell 权限：本视图不执行任何命令", "Manifest requests shell access: this view runs no commands"));
         }
         if (entry.allowFileWrite) {
-            entry.safetyNotes.append(QStringLiteral("清单含文件写入权限：本视图不写文件"));
+            entry.safetyNotes.append(i18n::tr("清单含文件写入权限：本视图不写文件", "Manifest requests file write access: this view writes no files"));
         }
         if (entry.integrationCount > 0) {
-            entry.safetyNotes.append(QStringLiteral("包含集成脚本：未加载"));
+            entry.safetyNotes.append(i18n::tr("包含集成脚本：未加载", "Contains integration scripts: not loaded"));
         }
         if (entry.toolCount > 0) {
-            entry.safetyNotes.append(QStringLiteral("包含工具定义：未加载"));
+            entry.safetyNotes.append(i18n::tr("包含工具定义：未加载", "Contains tool definitions: not loaded"));
         }
         m_state.plugins.append(entry);
     }
@@ -335,10 +338,10 @@ void SafePluginCatalog::reload() {
         m_state.summary.hiddenReasons.append(QStringLiteral("%1 × %2").arg(it.key()).arg(it.value()));
     }
     if (invalid > 0) {
-        m_state.summary.hiddenReasons.append(QStringLiteral("清单无效 × %1").arg(invalid));
+        m_state.summary.hiddenReasons.append(i18n::tr("清单无效 × %1", "Invalid manifest × %1").arg(invalid));
     }
     if (m_state.summary.hiddenReasons.isEmpty()) {
-        m_state.summary.hiddenReasons.append(QStringLiteral("无"));
+        m_state.summary.hiddenReasons.append(i18n::tr("无", "None"));
     }
 }
 
@@ -369,7 +372,7 @@ bool PluginToggleStore::reload(QString* error) {
     m_states.clear();
     m_lastError.clear();
     if (m_path.trimmed().isEmpty()) {
-        m_lastError = QStringLiteral("未配置 config.json 路径");
+        m_lastError = i18n::tr("未配置 config.json 路径", "config.json path is not configured");
         if (error) *error = m_lastError;
         return false;
     }
@@ -380,7 +383,7 @@ bool PluginToggleStore::reload(QString* error) {
         return true;
     }
     if (!file.open(QIODevice::ReadOnly)) {
-        m_lastError = QStringLiteral("无法读取 config.json：%1").arg(file.errorString());
+        m_lastError = i18n::tr("无法读取 config.json：%1", "Cannot read config.json: %1").arg(file.errorString());
         if (error) *error = m_lastError;
         return false;
     }
@@ -388,7 +391,7 @@ bool PluginToggleStore::reload(QString* error) {
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
     file.close();
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        m_lastError = QStringLiteral("config.json 不是有效的 JSON 对象（不会覆盖）");
+        m_lastError = i18n::tr("config.json 不是有效的 JSON 对象（不会覆盖）", "config.json is not a valid JSON object (left untouched)");
         if (error) *error = m_lastError;
         return false;
     }
@@ -416,24 +419,24 @@ bool PluginToggleStore::setEnabled(const QString& pluginId, bool enabled, QStrin
         if (error) *error = message;
         return false;
     };
-    if (pluginId.trimmed().isEmpty()) return fail(QStringLiteral("插件 id 为空"));
-    if (m_path.trimmed().isEmpty()) return fail(QStringLiteral("未配置 config.json 路径"));
+    if (pluginId.trimmed().isEmpty()) return fail(i18n::tr("插件 id 为空", "Plug-in id is empty"));
+    if (m_path.trimmed().isEmpty()) return fail(i18n::tr("未配置 config.json 路径", "config.json path is not configured"));
 
     QJsonObject document;
     const QFileInfo info(m_path);
     if (!info.dir().exists()) {
-        return fail(QStringLiteral("config.json 所在目录不存在：%1").arg(info.absolutePath()));
+        return fail(i18n::tr("config.json 所在目录不存在：%1", "Folder containing config.json does not exist: %1").arg(info.absolutePath()));
     }
     if (info.exists()) {
         QFile file(m_path);
         if (!file.open(QIODevice::ReadOnly)) {
-            return fail(QStringLiteral("无法读取 config.json：%1").arg(file.errorString()));
+            return fail(i18n::tr("无法读取 config.json：%1", "Cannot read config.json: %1").arg(file.errorString()));
         }
         QJsonParseError parseError{};
         const QJsonDocument parsed = QJsonDocument::fromJson(file.readAll(), &parseError);
         file.close();
         if (parseError.error != QJsonParseError::NoError || !parsed.isObject()) {
-            return fail(QStringLiteral("config.json 不是有效的 JSON 对象（未写入，避免覆盖）"));
+            return fail(i18n::tr("config.json 不是有效的 JSON 对象（未写入，避免覆盖）", "config.json is not a valid JSON object (nothing written, to avoid overwriting it)"));
         }
         document = parsed.object();
     }
@@ -441,18 +444,18 @@ bool PluginToggleStore::setEnabled(const QString& pluginId, bool enabled, QStrin
     QJsonObject options = document.value(QStringLiteral("options")).toObject();
     if (document.contains(QStringLiteral("options")) &&
         !document.value(QStringLiteral("options")).isObject()) {
-        return fail(QStringLiteral("config.json 的 options 不是对象（未写入）"));
+        return fail(i18n::tr("config.json 的 options 不是对象（未写入）", "The config.json \"options\" value is not an object (nothing written)"));
     }
     options.insert(optionKey(pluginId), enabled ? QStringLiteral("1") : QStringLiteral("0"));
     document.insert(QStringLiteral("options"), options);
 
     QSaveFile out(m_path);
     if (!out.open(QIODevice::WriteOnly)) {
-        return fail(QStringLiteral("无法写入 config.json：%1").arg(out.errorString()));
+        return fail(i18n::tr("无法写入 config.json：%1", "Cannot write config.json: %1").arg(out.errorString()));
     }
     const QByteArray payload = QJsonDocument(document).toJson(QJsonDocument::Indented);
     if (out.write(payload) != payload.size() || !out.commit()) {
-        return fail(QStringLiteral("写入 config.json 失败：%1").arg(out.errorString()));
+        return fail(i18n::tr("写入 config.json 失败：%1", "Failed to write config.json: %1").arg(out.errorString()));
     }
     m_states.insert(pluginId, enabled);
     m_lastError.clear();
@@ -527,13 +530,13 @@ bool PluginPanel::applyToggle(const QString& id, bool enabled) {
     }
     if (!target) {
         m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#B45309; font-size:11px;"));
-        m_toggleErrorLabel->setText(QStringLiteral("未找到插件：%1").arg(id));
+        m_toggleErrorLabel->setText(i18n::tr("未找到插件：%1", "Plug-in not found: %1").arg(id));
         m_toggleErrorLabel->setVisible(true);
         return false;
     }
     if (!target->toggleAllowed) {
         m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#B45309; font-size:11px;"));
-        m_toggleErrorLabel->setText(QStringLiteral("禁止通过 Qt 设置启用 %1：%2")
+        m_toggleErrorLabel->setText(i18n::tr("禁止通过 Qt 设置启用 %1：%2", "%1 cannot be enabled from the Studio UI: %2")
                                         .arg(target->name, target->toggleBlockedReason));
         m_toggleErrorLabel->setVisible(true);
         return false;
@@ -541,13 +544,12 @@ bool PluginPanel::applyToggle(const QString& id, bool enabled) {
     QString error;
     if (!m_toggles.setEnabled(id, enabled, &error)) {
         m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#B45309; font-size:11px;"));
-        m_toggleErrorLabel->setText(QStringLiteral("保存失败：%1").arg(error));
+        m_toggleErrorLabel->setText(i18n::tr("保存失败：%1", "Save failed: %1").arg(error));
         m_toggleErrorLabel->setVisible(true);
         return false;
     }
-    m_toggleErrorLabel->setText(QStringLiteral(
-        "已保存 %1 = %2 到 config.json options（不执行插件/集成命令；宿主重新扫描后生效）。")
-        .arg(target->name, enabled ? QStringLiteral("启用") : QStringLiteral("停用")));
+    m_toggleErrorLabel->setText(i18n::tr("已保存 %1 = %2 到 config.json options（不执行插件/集成命令；宿主重新扫描后生效）。", "Saved %1 = %2 to the config.json options (no plug-in or integration command runs; takes effect when the host rescans).")
+        .arg(target->name, enabled ? i18n::tr("启用", "enabled") : i18n::tr("停用", "disabled")));
     m_toggleErrorLabel->setStyleSheet(QStringLiteral("color:#15803D; font-size:11px;"));
     m_toggleErrorLabel->setVisible(true);
     if (m_toggleCallback) m_toggleCallback(id, enabled);
@@ -563,13 +565,13 @@ void PluginPanel::buildUi() {
     layout->setSpacing(8);
 
     auto* headerRow = new QHBoxLayout();
-    m_headerLabel = new QLabel(QStringLiteral("插件（安全只读视图）"));
+    m_headerLabel = new QLabel(i18n::tr("插件（安全只读视图）", "Plug-ins (read-only safety view)"));
     m_headerLabel->setStyleSheet(QStringLiteral("font-size:15px; font-weight:600; color:#1F2937;"));
     headerRow->addWidget(m_headerLabel);
-    m_summaryLabel = new QLabel(QStringLiteral("未配置插件目录"));
+    m_summaryLabel = new QLabel(i18n::tr("未配置插件目录", "Plug-in folder is not configured"));
     m_summaryLabel->setStyleSheet(QStringLiteral("color:#6B7280; font-size:11px;"));
     headerRow->addWidget(m_summaryLabel, 1);
-    m_refreshButton = new QPushButton(QStringLiteral("刷新"));
+    m_refreshButton = new QPushButton(i18n::tr("刷新", "Refresh"));
     m_refreshButton->setStyleSheet(
         QStringLiteral("QPushButton { background:#F3F4F6; border:1px solid #E2E6EC; border-radius:7px;"
                        " padding:4px 12px; color:#374151; }"
@@ -578,11 +580,10 @@ void PluginPanel::buildUi() {
     headerRow->addWidget(m_refreshButton);
     layout->addLayout(headerRow);
 
-    auto* hint = new QLabel(QStringLiteral(
-        "只读取 plugins/*/plugin.json 的元数据：不加载插件、不执行工具或集成命令。"
+    auto* hint = new QLabel(i18n::tr("只读取 plugins/*/plugin.json 的元数据：不加载插件、不执行工具或集成命令。"
         "启用开关只对安全插件开放（无 MCP、无外部集成、无攻击性能力），状态保存到现有 "
         "config.json 的 options（plugin.<id>.enabled），由宿主重新扫描后生效；"
-        "测试 fixtures、MCP 外部程序与安全/侦察类插件会被隐藏。"));
+        "测试 fixtures、MCP 外部程序与安全/侦察类插件会被隐藏。", "Reads metadata from plugins/*/plugin.json only: no plug-in is loaded and no tool or integration command runs. The enable switch is offered only for safe plug-ins (no MCP, no external integration, no offensive capability); its state is saved to the existing config.json options (plugin.<id>.enabled) and takes effect when the host rescans. Test fixtures, MCP servers and security/recon plug-ins are hidden."));
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color:#6B7280; font-size:11px;"));
     layout->addWidget(hint);
@@ -598,7 +599,7 @@ void PluginPanel::buildUi() {
     auto* stretch = new QWidget();
     stretch->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     cardsLayout->addWidget(stretch);
-    m_emptyLabel = new QLabel(QStringLiteral("未配置插件目录：设置插件根目录后点「刷新」。"));
+    m_emptyLabel = new QLabel(i18n::tr("未配置插件目录：设置插件根目录后点「刷新」。", "No plug-in folder configured. Set the plug-in root, then choose Refresh."));
     m_emptyLabel->setWordWrap(true);
     m_emptyLabel->setStyleSheet(QStringLiteral("color:#6B7280; font-size:12px; padding:12px;"));
     cardsLayout->insertWidget(0, m_emptyLabel);
@@ -642,7 +643,7 @@ void PluginPanel::rebuildCards() {
             version->setStyleSheet(QStringLiteral("color:#6B7280; font-size:11px;"));
             titleRow->addWidget(version);
         }
-        titleRow->addWidget(makeChip(QStringLiteral("只读"), QStringLiteral("#2563EB"), QStringLiteral("#E8F0FE")));
+        titleRow->addWidget(makeChip(i18n::tr("只读", "Read-only"), QStringLiteral("#2563EB"), QStringLiteral("#E8F0FE")));
         titleRow->addWidget(makeChip(entry.id, QStringLiteral("#475569"), QStringLiteral("#F1F5F9")));
         titleRow->addStretch(1);
         cardLayout->addLayout(titleRow);
@@ -654,13 +655,12 @@ void PluginPanel::rebuildCards() {
             cardLayout->addWidget(description);
         }
 
-        auto* meta = new QLabel(QStringLiteral(
-            "能力：%1\n技能 %2 · Agent 预设 %3 · 工具 %4（未加载） · 集成 %5（未加载） · "
-            "shell=%6 · write=%7")
+        auto* meta = new QLabel(i18n::tr("能力：%1\n技能 %2 · Agent 预设 %3 · 工具 %4（未加载） · 集成 %5（未加载） · "
+            "shell=%6 · write=%7", "Capabilities: %1 %2 skills · %3 agent presets · %4 tools (not loaded) · %5 integrations (not loaded) · shell=%6 · write=%7")
              .arg(joinCaps(entry.capabilities)).arg(entry.skillCount).arg(entry.agentCount)
              .arg(entry.toolCount).arg(entry.integrationCount)
-             .arg(entry.allowShell ? QStringLiteral("允许") : QStringLiteral("否"))
-             .arg(entry.allowFileWrite ? QStringLiteral("允许") : QStringLiteral("否")));
+             .arg(entry.allowShell ? i18n::tr("允许", "Yes") : i18n::tr("否", "No"))
+             .arg(entry.allowFileWrite ? i18n::tr("允许", "Yes") : i18n::tr("否", "No")));
         meta->setWordWrap(true);
         meta->setStyleSheet(QStringLiteral("color:#4B5563; font-size:11px;"));
         cardLayout->addWidget(meta);
@@ -679,33 +679,33 @@ void PluginPanel::rebuildCards() {
         }
 
         auto* toggleRow = new QHBoxLayout();
-        auto* toggle = new QCheckBox(QStringLiteral("启用（保存到 config.json）"));
+        auto* toggle = new QCheckBox(i18n::tr("启用（保存到 config.json）", "Enable (saved to config.json)"));
         toggle->setStyleSheet(QStringLiteral("QCheckBox { color:#374151; font-size:12px; }"));
         toggle->setChecked(m_toggles.isEnabled(entry.id, true));
         const bool configReady = !m_toggles.configPath().trimmed().isEmpty();
         toggle->setEnabled(entry.toggleAllowed && configReady);
         if (!entry.toggleAllowed) {
-            toggle->setToolTip(QStringLiteral("禁止通过 Qt 设置启用：%1").arg(entry.toggleBlockedReason));
+            toggle->setToolTip(i18n::tr("禁止通过 Qt 设置启用：%1", "Cannot be enabled from the Studio UI: %1").arg(entry.toggleBlockedReason));
         } else if (!configReady) {
-            toggle->setToolTip(QStringLiteral("未配置 config.json 路径：仅展示，无法持久化"));
+            toggle->setToolTip(i18n::tr("未配置 config.json 路径：仅展示，无法持久化", "config.json path is not configured: display only, cannot be persisted"));
         } else {
-            toggle->setToolTip(QStringLiteral("写入 options/plugin.<id>.enabled，不执行插件或集成命令"));
+            toggle->setToolTip(i18n::tr("写入 options/plugin.<id>.enabled，不执行插件或集成命令", "Writes options/plugin.<id>.enabled; runs no plug-in or integration command"));
         }
         connect(toggle, &QCheckBox::toggled, this,
                 [this, id = entry.id](bool enabled) { applyToggle(id, enabled); });
         toggleRow->addWidget(toggle);
         if (!entry.toggleAllowed) {
-            toggleRow->addWidget(makeChip(QStringLiteral("禁止启用"), QStringLiteral("#B45309"),
+            toggleRow->addWidget(makeChip(i18n::tr("禁止启用", "Cannot be enabled"), QStringLiteral("#B45309"),
                                           QStringLiteral("#FEF3C7")));
             auto* blocked = new QLabel(entry.toggleBlockedReason);
             blocked->setStyleSheet(QStringLiteral("color:#9CA3AF; font-size:10px;"));
             toggleRow->addWidget(blocked);
         } else if (!configReady) {
-            toggleRow->addWidget(makeChip(QStringLiteral("未配置 config.json"), QStringLiteral("#6B7280"),
+            toggleRow->addWidget(makeChip(i18n::tr("未配置 config.json", "config.json is not configured"), QStringLiteral("#6B7280"),
                                           QStringLiteral("#F3F4F6")));
         } else {
-            toggleRow->addWidget(makeChip(m_toggles.isEnabled(entry.id, true) ? QStringLiteral("已启用")
-                                                                              : QStringLiteral("已停用"),
+            toggleRow->addWidget(makeChip(m_toggles.isEnabled(entry.id, true) ? i18n::tr("已启用", "Enabled")
+                                                                              : i18n::tr("已停用", "Disabled"),
                                           QStringLiteral("#475569"), QStringLiteral("#F1F5F9")));
         }
         toggleRow->addStretch(1);
@@ -718,22 +718,41 @@ void PluginPanel::rebuildCards() {
 
     m_emptyLabel->setVisible(shown == 0);
     if (shown == 0 && m_catalog.pluginsRoot().trimmed().isEmpty()) {
-        m_emptyLabel->setText(QStringLiteral("未配置插件目录：设置插件根目录后点「刷新」。"));
+        m_emptyLabel->setText(i18n::tr("未配置插件目录：设置插件根目录后点「刷新」。",
+                                       "No plug-in folder configured: set the plug-in root, then choose Refresh."));
     } else if (shown == 0) {
-        m_emptyLabel->setText(QStringLiteral(
-            "没有可展示的标准插件。该视图只列出通过安全策略的内置插件；"
-            "测试 fixtures、MCP 外部程序与安全/侦察类插件会被隐藏。"));
+        m_emptyLabel->setText(i18n::tr("没有可展示的标准插件。该视图只列出通过安全策略的内置插件；"
+                                       "测试 fixtures、MCP 外部程序与安全/侦察类插件会被隐藏。",
+                                       "No standard plug-ins to show. This view lists only built-in plug-ins that pass "
+                                       "the safety policy; test fixtures, MCP servers and security/recon plug-ins stay hidden."));
     }
 
-    QString summaryText = QStringLiteral("显示 %1 / 共 %2 · 隐藏 %3 · 无效 %4")
-                              .arg(summaryCopy.visible).arg(summaryCopy.total)
-                              .arg(summaryCopy.hidden).arg(summaryCopy.invalid);
-    if (!summaryCopy.hiddenReasons.isEmpty() &&
-        summaryCopy.hiddenReasons.first() != QStringLiteral("无")) {
-        summaryText += QStringLiteral("（%1）").arg(summaryCopy.hiddenReasons.join(QStringLiteral("、")));
+    // One narrow header line: the counts stay here, the explanation moves to the
+    // tooltip, so the label never has to be shortened with an ellipsis.
+    QString summaryText = i18n::tr("显示 %1/%2", "Showing %1/%2")
+                              .arg(summaryCopy.visible)
+                              .arg(summaryCopy.total);
+    if (m_summaryLabel) {
+        QString detail = i18n::tr("共 %1 条；显示 %2 条；隐藏 %3 条；无效 %4 条。",
+                                  "%1 plug-ins in total; %2 shown; %3 hidden; %4 invalid.")
+                             .arg(summaryCopy.total)
+                             .arg(summaryCopy.visible)
+                             .arg(summaryCopy.hidden)
+                             .arg(summaryCopy.invalid);
+        if (!summaryCopy.hiddenReasons.isEmpty() &&
+            summaryCopy.hiddenReasons.first() != i18n::tr("无", "None")) {
+            detail += QStringLiteral(" ") +
+                      summaryCopy.hiddenReasons.join(i18n::tr("、", ", "));
+        }
+        m_summaryLabel->setToolTip(detail);
     }
     if (m_catalog.pluginsRoot().trimmed().isEmpty()) {
-        summaryText = QStringLiteral("未配置插件目录（无磁盘访问）");
+        summaryText = i18n::tr("未配置目录", "No folder");
+        if (m_summaryLabel) {
+            m_summaryLabel->setToolTip(
+                i18n::tr("未配置插件目录（无磁盘访问）。",
+                         "No plug-in folder configured (no disk access)."));
+        }
     }
     m_summaryLabel->setText(summaryText);
 }
@@ -883,13 +902,13 @@ void TeamPanel::buildUi() {
     layout->setSpacing(8);
 
     auto* headerRow = new QHBoxLayout();
-    m_headerLabel = new QLabel(QStringLiteral("Team · 多智能体"));
+    m_headerLabel = new QLabel(i18n::tr("Team · 多智能体", "Team · multi-agent"));
     m_headerLabel->setStyleSheet(QStringLiteral("font-size:15px; font-weight:600; color:#1F2937;"));
     headerRow->addWidget(m_headerLabel);
-    m_summaryLabel = new QLabel(QStringLiteral("团队 0 · 运行 0"));
+    m_summaryLabel = new QLabel(i18n::tr("团队 0 · 运行 0", "Team 0 · runs 0"));
     m_summaryLabel->setStyleSheet(QStringLiteral("color:#6B7280; font-size:11px;"));
     headerRow->addWidget(m_summaryLabel, 1);
-    m_refreshButton = new QPushButton(QStringLiteral("刷新"));
+    m_refreshButton = new QPushButton(i18n::tr("刷新", "Refresh"));
     m_refreshButton->setStyleSheet(
         QStringLiteral("QPushButton { background:#F3F4F6; border:1px solid #E2E6EC; border-radius:7px;"
                        " padding:4px 12px; color:#374151; } QPushButton:hover { background:#E9EDF3; }"));
@@ -897,8 +916,7 @@ void TeamPanel::buildUi() {
     headerRow->addWidget(m_refreshButton);
     layout->addLayout(headerRow);
 
-    auto* hint = new QLabel(QStringLiteral(
-        "被动视图：只展示宿主投影的成员状态与事件（消息/工具/状态/黑板/系统），不会启动、停止或向团队发送消息。"));
+    auto* hint = new QLabel(i18n::tr("被动视图：只展示宿主投影的成员状态与事件（消息/工具/状态/黑板/系统），不会启动、停止或向团队发送消息。", "Passive view: shows only the member states and events the host projects (messages, tools, status, board, system). It never starts, stops or messages the team."));
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color:#6B7280; font-size:11px;"));
     layout->addWidget(hint);
@@ -906,8 +924,8 @@ void TeamPanel::buildUi() {
     auto* splitter = new QSplitter(Qt::Vertical);
     m_roster = new QTableWidget(0, 6);
     m_roster->setHorizontalHeaderLabels(
-        {QStringLiteral("成员"), QStringLiteral("角色"), QStringLiteral("状态"),
-         QStringLiteral("模型"), QStringLiteral("区域"), QStringLiteral("未读")});
+        {i18n::tr("成员", "Member"), i18n::tr("角色", "Role"), i18n::tr("状态", "Status"),
+         i18n::tr("模型", "Model"), i18n::tr("区域", "Region"), i18n::tr("未读", "Unread")});
     m_roster->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_roster->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_roster->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -931,16 +949,16 @@ void TeamPanel::buildUi() {
     eventLayout->setContentsMargins(0, 0, 0, 0);
     eventLayout->setSpacing(6);
     auto* eventToolbar = new QHBoxLayout();
-    auto* filterLabel = new QLabel(QStringLiteral("事件"));
+    auto* filterLabel = new QLabel(i18n::tr("事件", "Events"));
     filterLabel->setStyleSheet(QStringLiteral("color:#374151; font-size:12px;"));
     eventToolbar->addWidget(filterLabel);
     m_filterCombo = new QComboBox();
-    m_filterCombo->addItem(QStringLiteral("全部"), static_cast<int>(TeamEventFilter::All));
-    m_filterCombo->addItem(QStringLiteral("消息"), static_cast<int>(TeamEventFilter::Message));
-    m_filterCombo->addItem(QStringLiteral("工具"), static_cast<int>(TeamEventFilter::Tool));
-    m_filterCombo->addItem(QStringLiteral("状态"), static_cast<int>(TeamEventFilter::Status));
-    m_filterCombo->addItem(QStringLiteral("黑板"), static_cast<int>(TeamEventFilter::Board));
-    m_filterCombo->addItem(QStringLiteral("系统"), static_cast<int>(TeamEventFilter::System));
+    m_filterCombo->addItem(i18n::tr("全部", "All"), static_cast<int>(TeamEventFilter::All));
+    m_filterCombo->addItem(i18n::tr("消息", "Message"), static_cast<int>(TeamEventFilter::Message));
+    m_filterCombo->addItem(i18n::tr("工具", "Tool"), static_cast<int>(TeamEventFilter::Tool));
+    m_filterCombo->addItem(i18n::tr("状态", "Status"), static_cast<int>(TeamEventFilter::Status));
+    m_filterCombo->addItem(i18n::tr("黑板", "Board"), static_cast<int>(TeamEventFilter::Board));
+    m_filterCombo->addItem(i18n::tr("系统", "System"), static_cast<int>(TeamEventFilter::System));
     m_filterCombo->setStyleSheet(QStringLiteral(
         "QComboBox { background:#FFFFFF; border:1px solid #D7DCE5; border-radius:6px;"
         " padding:2px 8px; color:#374151; }"));
@@ -950,15 +968,15 @@ void TeamPanel::buildUi() {
     });
     eventToolbar->addWidget(m_filterCombo);
     eventToolbar->addStretch(1);
-    m_autoScrollButton = new QPushButton(QStringLiteral("自动滚动"));
+    m_autoScrollButton = new QPushButton(i18n::tr("自动滚动", "Auto-scroll"));
     m_autoScrollButton->setCheckable(true);
     m_autoScrollButton->setChecked(true);
     connect(m_autoScrollButton, &QPushButton::toggled, this, [this](bool checked) { m_autoScroll = checked; });
     eventToolbar->addWidget(m_autoScrollButton);
-    m_clearButton = new QPushButton(QStringLiteral("清空显示"));
+    m_clearButton = new QPushButton(i18n::tr("清空显示", "Clear"));
     connect(m_clearButton, &QPushButton::clicked, this, [this] { clearEventView(); });
     eventToolbar->addWidget(m_clearButton);
-    auto* copyButton = new QPushButton(QStringLiteral("复制事件"));
+    auto* copyButton = new QPushButton(i18n::tr("复制事件", "Copy event"));
     connect(copyButton, &QPushButton::clicked, this, [this] {
         if (m_events && QGuiApplication::clipboard()) {
             QGuiApplication::clipboard()->setText(m_events->toPlainText());
@@ -1019,7 +1037,7 @@ void TeamPanel::rebuildRoster() {
                                                                   : QStringLiteral("—"));
         if (member.unread > 0) unreadItem->setForeground(QColor(0xC8, 0x23, 0x23));
         m_roster->setItem(row, 5, unreadItem);
-        const QString tip = QStringLiteral("目标：%1\n最近报告：%2\n步骤：%3")
+        const QString tip = i18n::tr("目标：%1\n最近报告：%2\n步骤：%3", "Target: %1 Latest report: %2 Steps: %3")
                                 .arg(member.goal, member.lastReport)
                                 .arg(member.steps);
         for (int column = 0; column < 6; ++column) {
@@ -1049,7 +1067,7 @@ void TeamPanel::appendEventToView(const TeamEvent& event) {
     if (!m_events) return;
     const QString kind = eventKindLabel(event.kind);
     const QString color = event.ok ? eventKindColor(event.kind) : QStringLiteral("#C82323");
-    const QString target = event.to.isEmpty() ? QStringLiteral("广播") : event.to;
+    const QString target = event.to.isEmpty() ? i18n::tr("广播", "Broadcast") : event.to;
     const QString line = QStringLiteral(
         "<span style=\"color:#9CA3AF;\">%1</span> "
         "<span style=\"color:%2; font-weight:600;\">[%3]</span> "
@@ -1067,10 +1085,10 @@ void TeamPanel::updateSummary() {
     const int visible = visibleEventCount();
     if (m_summaryLabel) {
         if (m_filter == TeamEventFilter::All) {
-            m_summaryLabel->setText(QStringLiteral("团队 %1 · 运行 %2 · 事件 %3（上限 %4）")
+            m_summaryLabel->setText(i18n::tr("团队 %1 · 运行 %2 · 事件 %3（上限 %4）", "Team %1 · runs %2 · events %3 (limit %4)")
                                         .arg(total).arg(running).arg(events).arg(m_model.maxEvents()));
         } else {
-            m_summaryLabel->setText(QStringLiteral("团队 %1 · 运行 %2 · 显示 %3 / 事件 %4")
+            m_summaryLabel->setText(i18n::tr("团队 %1 · 运行 %2 · 显示 %3 / 事件 %4", "Team %1 · runs %2 · showing %3 of %4 events")
                                         .arg(total).arg(running).arg(visible).arg(events));
         }
     }

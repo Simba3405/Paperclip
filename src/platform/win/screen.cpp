@@ -164,6 +164,7 @@ void queryWindowRect(HWND hwnd, RECT& rc) {
 }
 
 void fillWindowInfo(HWND hwnd, WindowInfo& wi) {
+    if (hwnd) hwnd = GetAncestor(hwnd, GA_ROOT);  // never describe a child control
     wi.hwnd = (void*)hwnd;
     if (!hwnd) return;
     const std::wstring title = queryWindowText(hwnd);
@@ -329,8 +330,29 @@ WindowInfo foregroundWindow() {
     return wi;
 }
 
-bool activateWindow(void* hwnd) {
+void* rootWindow(void* hwnd) {
     HWND h = static_cast<HWND>(hwnd);
+    if (!h || !IsWindow(h)) return nullptr;
+    HWND root = GetAncestor(h, GA_ROOT);
+    return (void*)(root ? root : h);
+}
+
+bool windowHasOwner(void* hwnd) {
+    HWND h = static_cast<HWND>(rootWindow(hwnd));
+    if (!h || !IsWindow(h)) return false;
+    if (GetWindow(h, GW_OWNER) != nullptr) return true;
+    // Owned popups are not the only dialogs: a task dialog created without an owner still
+    // carries the modal frame style, and dismissing it with Esc cancels the user's file
+    // dialog. Treat both as "answer it, do not cancel it".
+    const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+    const LONG_PTR exStyle = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    const bool modalFrame = (exStyle & WS_EX_DLGMODALFRAME) != 0;
+    const bool dialogClass = (style & WS_POPUP) != 0 && (exStyle & WS_EX_APPWINDOW) == 0;
+    return modalFrame && dialogClass;
+}
+
+bool activateWindow(void* hwnd) {
+    HWND h = static_cast<HWND>(rootWindow(hwnd));
     if (!h || !IsWindow(h)) return false;
     if (IsIconic(h)) {
         ShowWindow(h, SW_RESTORE);
@@ -375,7 +397,7 @@ bool setWindowBounds(void* hwnd, const RectI& bounds) {
 }
 
 // ------------------------------------------------------------------ capture
-Image captureGdi(const RectI& screenRect) {
+Image captureGdi(const RectI& screenRect, bool includeCursor) {
     RectI r = screenRect;
     if (r.empty()) r = primaryMonitorBounds();
     if (r.w <= 0 || r.h <= 0 || r.w > 32767 || r.h > 32767) return Image();
@@ -420,7 +442,7 @@ Image captureGdi(const RectI& screenRect) {
             uint32_t* px = reinterpret_cast<uint32_t*>(dst);
             for (int x = 0; x < r.w; x++) px[x] |= 0xFF000000u;
         }
-        blendCursorBgra(buffer->data(), r.w, r.h, r.x, r.y);
+        if (includeCursor) blendCursorBgra(buffer->data(), r.w, r.h, r.x, r.y);
     }
 
     DeleteObject(dib);
@@ -437,18 +459,93 @@ Image captureGdi(const RectI& screenRect) {
     return img;
 }
 
-Image captureWindowGdi(void* hwnd, uint32_t expectedPid, RectI& screenBounds) {
-    screenBounds = {};
+namespace {
+
+// Sentinel colour marks pixels PrintWindow never touched. GDI does not preserve
+// alpha, so comparisons and blank detection only look at the low 24 bits.
+constexpr uint32_t kWindowCaptureSentinel = 0x0001f37d;
+
+#ifndef PW_RENDERFULLCONTENT
+constexpr UINT kPrintWindowFullContent = 0x00000002;  // SDK < 8.1
+#else
+constexpr UINT kPrintWindowFullContent = PW_RENDERFULLCONTENT;
+#endif
+
+WindowCaptureResult windowCaptureFailure(WindowCaptureStatus status, const char* detail) {
+    WindowCaptureResult result;
+    result.status = status;
+    result.detail = detail;
+    return result;
+}
+
+// PrintWindow for GPU-composited windows (Electron/Chromium, including QQ) can
+// report success while painting a uniformly white or black surface. Only a
+// near-uniform, near-pure white/black *inner* area counts as blank: the inset
+// ignores the painted frame, and the probe fixtures keep working (solid red and
+// blue, and the 245,247,250 canvas background stay below the white threshold).
+bool windowImageLooksBlank(const uint32_t* pixels, int w, int h) {
+    if (!pixels || w <= 0 || h <= 0) return true;
+    int insetX = std::max(1, w / 24);
+    int insetY = std::max(1, h / 24);
+    if (w - 2 * insetX < 8) insetX = 0;
+    if (h - 2 * insetY < 8) insetY = 0;
+    size_t total = 0, white = 0, black = 0;
+    for (int y = insetY; y < h - insetY; ++y) {
+        const uint32_t* row = pixels + (size_t)y * w;
+        for (int x = insetX; x < w - insetX; ++x) {
+            const uint32_t p = row[x];
+            const int r = (int)((p >> 16) & 0xffu);
+            const int g = (int)((p >> 8) & 0xffu);
+            const int b = (int)(p & 0xffu);
+            if (r >= 250 && g >= 250 && b >= 250) {
+                ++white;
+            } else if (r <= 8 && g <= 8 && b <= 8) {
+                ++black;
+            }
+            ++total;
+        }
+    }
+    if (total == 0) return true;
+    // 99.5% of the inner area: a blank PrintWindow surface is ~100%, while a
+    // window with any real content (text, controls, image) falls below this.
+    return white * 1000 >= total * 995 || black * 1000 >= total * 995;
+}
+
+}  // namespace
+
+WindowCaptureResult captureWindowGdiEx(void* hwnd, uint32_t expectedPid) {
     HWND h = static_cast<HWND>(hwnd);
+    if (!h || !expectedPid)
+        return windowCaptureFailure(WindowCaptureStatus::InvalidRequest,
+                                    "null window handle or process id");
+    if (!IsWindow(h))
+        return windowCaptureFailure(WindowCaptureStatus::WindowUnavailable,
+                                    "handle is not a window");
     DWORD pid = 0;
+    if (!GetWindowThreadProcessId(h, &pid) || pid != expectedPid)
+        return windowCaptureFailure(WindowCaptureStatus::WindowUnavailable,
+                                    "window process does not match expected pid");
+    if (!IsWindowVisible(h))
+        return windowCaptureFailure(WindowCaptureStatus::WindowUnavailable, "window is not visible");
+    if (IsIconic(h))
+        return windowCaptureFailure(WindowCaptureStatus::WindowUnavailable, "window is minimized");
+    if (IsHungAppWindow(h))
+        return windowCaptureFailure(WindowCaptureStatus::WindowUnavailable,
+                                    "window is not responding");
     RECT before{};
-    if (!h || !expectedPid || !GetWindowThreadProcessId(h, &pid) || pid != expectedPid ||
-        !IsWindowVisible(h) || IsIconic(h) || IsHungAppWindow(h) || !GetWindowRect(h, &before))
-        return {};
-    const int w = before.right - before.left, ht = before.bottom - before.top;
-    if (w <= 0 || ht <= 0 || w > 8192 || ht > 8192 || (size_t)w * ht > 16000000) return {};
+    if (!GetWindowRect(h, &before))
+        return windowCaptureFailure(WindowCaptureStatus::WindowUnavailable,
+                                    "GetWindowRect failed");
+    const int w = before.right - before.left;
+    const int ht = before.bottom - before.top;
+    if (w <= 0 || ht <= 0 || w > 8192 || ht > 8192 || (size_t)w * ht > 16000000)
+        return windowCaptureFailure(WindowCaptureStatus::InvalidBounds,
+                                    "window bounds are empty or too large");
+
     HDC dc = CreateCompatibleDC(nullptr);
-    if (!dc) return {};
+    if (!dc)
+        return windowCaptureFailure(WindowCaptureStatus::AllocationFailed,
+                                    "CreateCompatibleDC failed");
     BITMAPINFO bi{};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = w;
@@ -458,39 +555,103 @@ Image captureWindowGdi(void* hwnd, uint32_t expectedPid, RectI& screenBounds) {
     bi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
     HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    Image result;
-    if (bmp && bits) {
-        HGDIOBJ old = SelectObject(dc, bmp);
-        if (old && old != HGDI_ERROR) {
-            const size_t n = (size_t)w * ht;
-            auto* pixels = static_cast<uint32_t*>(bits);
-            constexpr uint32_t unpainted = 0x0001f37d;
-            std::fill_n(pixels, n, unpainted);
-            RECT after{};
-            DWORD afterPid = 0;
-            if (PrintWindow(h, dc, 0) && IsWindowVisible(h) && !IsIconic(h) &&
-                GetWindowThreadProcessId(h, &afterPid) && afterPid == expectedPid &&
-                GetWindowRect(h, &after) && EqualRect(&before, &after)) {
-                size_t painted = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    if ((pixels[i] & 0xffffffu) != unpainted) ++painted;
-                    else pixels[i] = 0;
-                    pixels[i] |= 0xff000000u;
-                }
-                if (painted >= n / 2 && painted > 0) {
-                    auto buffer = std::make_shared<std::vector<uint8_t>>(n * 4);
-                    memcpy(buffer->data(), bits, n * 4);
-                    result = Image::wrap(buffer, w, ht, PixelFormat::BGRA8, w * 4);
-                    result.setTimestampMs(wallClockMs());
-                    screenBounds = RectI(before.left, before.top, w, ht);
-                }
-            }
-            SelectObject(dc, old);
-        }
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(dc);
+        return windowCaptureFailure(WindowCaptureStatus::AllocationFailed,
+                                    "CreateDIBSection failed");
     }
-    if (bmp) DeleteObject(bmp);
+    HGDIOBJ old = SelectObject(dc, bmp);
+    if (!old || old == HGDI_ERROR) {
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        return windowCaptureFailure(WindowCaptureStatus::AllocationFailed,
+                                    "SelectObject failed");
+    }
+
+    const size_t n = (size_t)w * ht;
+    auto* pixels = static_cast<uint32_t*>(bits);
+    // PW_RENDERFULLCONTENT asks Chromium/Electron (e.g. QQ) to paint its
+    // composited surface; plain 0 is the compatibility fallback.
+    const UINT flags[] = {kPrintWindowFullContent, 0u};
+    bool sawPaint = false;
+    bool sawBlank = false;
+    bool sawChange = false;
+    bool accepted = false;
+    UINT acceptedFlag = 0;
+    size_t acceptedPainted = 0;
+    for (UINT flag : flags) {
+        std::fill_n(pixels, n, kWindowCaptureSentinel);
+        PrintWindow(h, dc, flag);
+        // PrintWindow may pump messages, so revalidate identity and geometry
+        // after every attempt instead of trusting the pre-capture snapshot.
+        RECT after{};
+        DWORD afterPid = 0;
+        if (!IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) ||
+            !GetWindowThreadProcessId(h, &afterPid) || afterPid != expectedPid ||
+            !GetWindowRect(h, &after) || !EqualRect(&before, &after)) {
+            sawChange = true;
+            break;
+        }
+        size_t painted = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if ((pixels[i] & 0xffffffu) != kWindowCaptureSentinel) ++painted;
+        }
+        if (painted > 0) sawPaint = true;
+        if (painted < n / 2 || painted == 0) continue;
+        if (windowImageLooksBlank(pixels, w, ht)) {
+            sawBlank = true;
+            continue;
+        }
+        accepted = true;
+        acceptedFlag = flag;
+        acceptedPainted = painted;
+        break;
+    }
+
+    WindowCaptureResult out;
+    if (accepted) {
+        for (size_t i = 0; i < n; ++i) {
+            if ((pixels[i] & 0xffffffu) == kWindowCaptureSentinel) pixels[i] = 0;
+            pixels[i] |= 0xff000000u;
+        }
+        auto buffer = std::make_shared<std::vector<uint8_t>>(n * 4);
+        memcpy(buffer->data(), bits, n * 4);
+        out.image = Image::wrap(buffer, w, ht, PixelFormat::BGRA8, w * 4);
+        out.image.setTimestampMs(wallClockMs());
+        out.bounds = RectI(before.left, before.top, w, ht);
+        PC_LOGD("platform", "captureWindowGdiEx pid=%u size=%dx%d flag=%u painted=%d", expectedPid,
+                w, ht, acceptedFlag, (int)acceptedPainted);
+    } else if (sawChange) {
+        out = windowCaptureFailure(WindowCaptureStatus::WindowChanged,
+                                   "window moved, closed or changed process during PrintWindow");
+    } else if (sawBlank) {
+        out = windowCaptureFailure(WindowCaptureStatus::BlankImage,
+                                   "PrintWindow returned a blank near-white/near-black image");
+        PC_LOGW("platform",
+                "captureWindowGdiEx blank PrintWindow image pid=%u hwnd=%p size=%dx%d; "
+                "refusing to send unusable pixels",
+                expectedPid, (void*)h, w, ht);
+    } else if (sawPaint) {
+        out = windowCaptureFailure(WindowCaptureStatus::PrintFailed,
+                                   "PrintWindow painted less than half of the window");
+    } else {
+        out = windowCaptureFailure(WindowCaptureStatus::PrintFailed,
+                                   "PrintWindow did not paint the window");
+    }
+
+    SelectObject(dc, old);
+    DeleteObject(bmp);
     DeleteDC(dc);
-    return result;
+    return out;
+}
+
+Image captureWindowGdi(void* hwnd, uint32_t expectedPid, RectI& screenBounds) {
+    screenBounds = {};
+    WindowCaptureResult result = captureWindowGdiEx(hwnd, expectedPid);
+    if (result.status != WindowCaptureStatus::Ok || result.image.empty()) return {};
+    screenBounds = result.bounds;
+    return std::move(result.image);
 }
 
 bool saveScreenshot(const std::string& path, const RectI& screenRect) {

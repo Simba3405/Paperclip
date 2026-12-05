@@ -32,7 +32,7 @@ Paperclip 是一个**本地视觉优先的 Windows 电脑操作 AI**：
 | 系统 | Windows 10 专业版，40 逻辑核，16GB，GTX 660，1920x1080 @ 100% DPI |
 
 **没有 git。** 改动前不要幻想可回滚；写新文件为主，改别人文件前必须沟通。原始 v1 代码保留在 `legacy/v1/`
-和 `D:\paperclip_project\_baseline_snapshot_20261115`。
+和 `<仓库>\_baseline_snapshot`。
 
 ## 3. 目录与文件归属（写作用域，严禁越界）
 

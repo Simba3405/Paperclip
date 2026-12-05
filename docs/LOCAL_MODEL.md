@@ -246,10 +246,10 @@ Agent 端到端（hybrid）：规划模型 `deepseek-flash`（云）+ `<vlm mode
 ### 8.2 实际部署组合（b12441 预编译 + ModelScope 模型）
 
 - llama.cpp：`llama-b12441-bin-win-cpu-x64.zip`（CPU 版，含 AVX2 运行时调度，24MB）解压到
-  `D:\paperclip_project\local_ai\bin\`（`llama-server.exe` + 依赖 DLL）。**优先用预编译，源码编译只作最后兜底**
+  `<仓库>\local_ai\bin\`（`llama-server.exe` + 依赖 DLL）。**优先用预编译，源码编译只作最后兜底**
   （`local_model.ps1 -Action setup` 的检测顺序：`bin\llama-server.exe` 已存在 → 复用预编译 zip（含 lead 下好的
   `local_ai\dl\llama-cpu.zip`）→ gh-proxy 预编译下载 → 最后才 codeload 源码 + cmake 编译）。
-- 模型（`D:\paperclip_project\local_ai\models\`）：
+- 模型（`<仓库>\local_ai\models\`）：
   - **hybrid（推荐）**：`Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf`（约 1840MB，视觉主模型，上游大写命名）
     + `mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf`（约 1276MB，视觉投影器 f16 质量最好）
   - 全本地/旧组合：`qwen2.5-1.5b-instruct-q4_k_m.gguf`（约 1066MB，文本）、

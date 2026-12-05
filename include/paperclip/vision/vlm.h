@@ -53,6 +53,7 @@ struct WindowEvidence {
     RectI region;
     uint64_t pixelFingerprint = 0;  // change detector, not a security credential
     double capturedMs = 0;          // monotonic clock, not a wall-clock timestamp
+    bool foregroundOnly = false;   // scoped observation requires the same foreground at dispatch
 };
 
 enum class WindowEvidenceCheck { Match, Invalid, Expired, Unavailable, Changed };
@@ -149,6 +150,12 @@ public:
 
     // Blocking single query (local-first + cache + budget + VLM, in that order).
     VlmAnswer ask(const VlmQuery& query);
+
+    // Local-only capture for scoped observation; never sends pixels to a model.
+    // `error` (optional) receives a clear reason when no trustworthy image exists
+    // (e.g. PrintWindow returned a blank white surface). No desktop fallback.
+    static WindowEvidence captureWindowEvidence(void* hwnd, uint32_t pid, const RectI& region,
+                                                Image& image, std::string* error = nullptr);
 
     // Read-only recapture; never falls back to the desktop or dispatches input.
     static WindowEvidenceCheck verifyWindowEvidence(const WindowEvidence& evidence,

@@ -153,10 +153,16 @@ std::string shortText(const std::string& s, size_t maxBytes = 40) {
     return utf8Truncate(s, maxBytes) + "...";
 }
 
+std::string quoteShort(const std::string& s, size_t maxBytes) {
+    return "\"" + shortText(s, maxBytes) + "\"";
+}
+
 std::string stateDetail(const Element& before, const Element& after) {
     std::string detail;
     char buf[320];
-    if (before.value != after.value) {
+    // Password boxes never report their value; comparing them yields noise and
+    // would echo secrets for providers that do return text.
+    if (before.value != after.value && !before.password && !after.password) {
         snprintf(buf, sizeof(buf), "value '%s'->'%s'", shortText(before.value, 24).c_str(),
                  shortText(after.value, 24).c_str());
         detail += buf;
@@ -224,7 +230,7 @@ std::vector<RectI> Verifier::changedRegions(const Snapshot& before, const Snapsh
 }
 
 bool Verifier::elementChanged(const Element& before, const Element& after) {
-    if (before.value != after.value) return true;
+    if (before.value != after.value && !before.password && !after.password) return true;
     if (before.checked != after.checked) return true;
     if (before.selected != after.selected) return true;
     if (before.enabled != after.enabled) return true;
@@ -283,7 +289,7 @@ VerifyResult Verifier::verify(const Snapshot& before, const Snapshot& after,
     bool stateChanged = false;
 
     if (beforeEl && afterEl) {
-        valueChanged = beforeEl->value != afterEl->value;
+        valueChanged = beforeEl->value != afterEl->value && !beforeEl->password && !afterEl->password;
         toggleChanged = beforeEl->checked != afterEl->checked;
         focusChanged = beforeEl->focused != afterEl->focused;
         stateChanged = elementChanged(*beforeEl, *afterEl);
@@ -436,6 +442,12 @@ VerifyResult Verifier::verify(const Snapshot& before, const Snapshot& after,
                      shortText(afterEl->text, 32).c_str());
             summary = buf;
         }
+    } else if (expectation.expectValueChange && beforeEl && beforeEl->password) {
+        // Masked edits never expose their value; treating the empty read-back as a
+        // failure is what made the agent type the same password twice.
+        status = VerifyStatus::Success;
+        summary = "成功：密码框不回读明文，#" + std::to_string(beforeEl->id) +
+                  " 已按设置成功处理（如需确认，可检查提交按钮是否变为可用）";
     } else if (expectation.expectValueChange && valueChanged) {
         status = VerifyStatus::Success;
         char buf[256];
@@ -476,11 +488,30 @@ VerifyResult Verifier::verify(const Snapshot& before, const Snapshot& after,
         }
     } else if (anyChange) {
         status = VerifyStatus::Changed;
-        char buf[256];
-        snprintf(buf, sizeof(buf), "观察到变化：像素 %s，%zu 个变化区域%s%s（无明确预期）", pct,
-                 result.changedRegions.size(), anyStateChange ? "，元素状态变化" : "",
-                 windowChanged ? "，窗口变化" : "");
-        summary = buf;
+        // Name what actually changed: "像素 0.00%，0 个变化区域，窗口变化" told the model
+        // nothing and contradicted itself. A window title that carries a counter (many apps
+        // and our own fixture do this) is the only evidence in that case, so quote it.
+        std::vector<std::string> parts;
+        if (stateChanged) parts.push_back("元素状态变化");
+        else if (focusChanged && afterEl)
+            parts.push_back("焦点移到 " + quoteShort(afterEl->text.empty() ? afterEl->value : afterEl->text, 24));
+        if (windowChanged && before.foregroundTitle != after.foregroundTitle)
+            parts.push_back("窗口标题 \"" + shortText(before.foregroundTitle, 32) + "\" -> \"" +
+                            shortText(after.foregroundTitle, 32) + "\"");
+        else if (windowChanged)
+            parts.push_back("前台窗口进程变化");
+        if (anyPixels) {
+            parts.push_back("像素 " + std::string(pct) + "，" + std::to_string(result.changedRegions.size()) +
+                            " 个变化区域");
+        } else {
+            parts.push_back("像素无变化");
+        }
+        std::string joined;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (i) joined += "，";
+            joined += parts[i];
+        }
+        summary = "观察到变化：" + joined;
     } else {
         status = VerifyStatus::NoChange;
         summary = "无变化：像素 " + std::string(pct) + "，元素/窗口/文本均无变化";

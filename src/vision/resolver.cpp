@@ -383,7 +383,9 @@ float sizeScore(const Element& e, double screenArea) {
     const int area = e.bounds.area();
     if (area <= 0) return 0.4f;
     const double aspect = e.bounds.aspect();
-    if (e.textInput() && aspect >= 5.0) return 0.8f;  // thin edit / combo box
+    // A wide edit is still a text field: penalising it as "thin edit / combo box" let a squat
+    // STATIC label outrank the very field it describes when the two scored close together.
+    if (e.textInput() && aspect >= 5.0) return 1.0f;
     if (area < 12 * 12) return 0.4f;
     if (screenArea > 0 && (double)area > screenArea * 0.4) return 0.2f;  // container
     if (aspect >= 20.0) return 0.2f;
@@ -624,7 +626,14 @@ std::vector<Candidate> Resolver::rank(const Snapshot& snapshot, const std::strin
     std::vector<Scored> scored;
     scored.reserve(pool.size());
     for (const Element& e : pool) {
+        if (options.exactUiaAction &&
+            (e.source != ElementSource::Uia || !e.visible || e.offscreen || !e.enabled ||
+             (!e.clickable() && !e.textInput()) || e.bounds.empty() || e.text != query ||
+             (options.roleHint != Role::Unknown && e.role != options.roleHint))) continue;
         if (!options.includeCv && e.source == ElementSource::Cv) continue;
+        // A disabled or off-screen control cannot receive the action. Letting it compete for the
+        // best match is how a click lands on a greyed-out twin while an enabled one sits next to it.
+        if (e.source == ElementSource::Uia && (!e.enabled || e.offscreen)) continue;
         if (hasRoi && e.bounds.intersect(options.roi).empty()) continue;
 
         Scored s;
@@ -707,6 +716,52 @@ std::vector<Candidate> Resolver::rank(const Snapshot& snapshot, const std::strin
         scored.push_back(std::move(s));
     }
 
+    // ---- label/control pair collapse ------------------------------------
+    // A Win32/UIA label and its control expose the SAME text ("用户名" STATIC +
+    // the EDIT beside it). Both then score almost equally, the margin rule at the
+    // bottom of ground() fails, grounding reports "not found" for a perfectly
+    // locatable control and the agent falls back to screenshot clicking - the
+    // source of the mis-targeted clicks and stray boxes seen on screen.
+    // Drop the passive label when an actionable control carrying the same text
+    // sits right next to it.
+    {
+        const auto isActionable = [](const Element& e) { return e.clickable() || e.textInput(); };
+        std::vector<Scored> kept;
+        kept.reserve(scored.size());
+        for (auto& s : scored) {
+            bool drop = false;
+            const Element& label = s.cand.element;
+            if (!isActionable(label) && !label.bounds.empty()) {
+                const std::string labelText = normalizeForMatch(label.text);
+                if (!labelText.empty()) {
+                    for (const auto& other : scored) {
+                        const Element& control = other.cand.element;
+                        if (&other == &s || !isActionable(control) || control.bounds.empty()) continue;
+                        if (other.cand.score + 0.15f < s.cand.score) continue;
+                        // Compare against helpText as well: a classic Win32 EDIT keeps its
+                        // caption in the neighbouring STATIC, so once the field has any text
+                        // its own text/value stops matching the label and the pairing failed —
+                        // the label then won the ranking and clicks landed on the label.
+                        if (normalizeForMatch(control.text) != labelText &&
+                            normalizeForMatch(control.value) != labelText &&
+                            normalizeForMatch(control.helpText) != labelText)
+                            continue;
+                        const int vOverlap = std::min(label.bounds.bottom(), control.bounds.bottom()) -
+                                             std::max(label.bounds.y, control.bounds.y);
+                        if (vOverlap < std::min(label.bounds.h, control.bounds.h) / 2) continue;
+                        const int gapX = std::max(control.bounds.x - label.bounds.right(),
+                                                  label.bounds.x - control.bounds.right());
+                        if (gapX > 48) continue;
+                        drop = true;
+                        break;
+                    }
+                }
+            }
+            if (!drop) kept.push_back(std::move(s));
+        }
+        scored.swap(kept);
+    }
+
     // score desc -> source priority -> smaller area first
     std::stable_sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) {
         if (a.cand.score != b.cand.score) return a.cand.score > b.cand.score;
@@ -717,7 +772,8 @@ std::vector<Candidate> Resolver::rank(const Snapshot& snapshot, const std::strin
     });
 
     size_t keep = scored.size();
-    if (options.maxResults > 0 && keep > (size_t)options.maxResults) keep = (size_t)options.maxResults;
+    const int limit = options.exactUiaAction && options.maxResults == 1 ? 2 : options.maxResults;
+    if (limit > 0 && keep > (size_t)limit) keep = (size_t)limit;
 
     out.reserve(keep);
     for (size_t i = 0; i < keep; i++) {
@@ -753,7 +809,8 @@ GroundResult Resolver::ground(const Snapshot& snapshot, const std::string& query
     const float score0 = best.score;
     const float score1 = result.candidates.size() > 1 ? result.candidates[1].score : 0.0f;
     const float margin = score0 - score1;
-    result.found = score0 >= options.minScore && margin >= 0.06f;
+    result.found = options.exactUiaAction ? result.candidates.size() == 1
+                                          : score0 >= options.minScore && margin >= 0.06f;
     result.confidence =
         std::min(1.0f, std::max(0.0f, 0.7f * best.score + 0.3f * std::min(1.0f, margin * 3.0f)));
     result.best = best;

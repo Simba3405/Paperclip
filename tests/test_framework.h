@@ -56,6 +56,10 @@ inline void reportNear(double a, double b, double eps, const char* expr, const c
     static void pc_test_##module##_##name()
 
 #define PC_CHECK(expr) ::pctest::reportCheck((expr) ? true : false, #expr, __FILE__, __LINE__)
+// Same as PC_CHECK but reports `msg` as the failing expression, for loops over data where
+// the index alone would not say which case broke.
+#define PC_CHECK_MSG(expr, msg) \
+    ::pctest::reportCheck((expr) ? true : false, (msg).c_str(), __FILE__, __LINE__)
 #define PC_CHECK_NEAR(a, b, eps) ::pctest::reportNear((a), (b), (eps), #a " ~= " #b, __FILE__, __LINE__)
 #define PC_CHECK_STR_EQ(a, b) \
     ::pctest::reportCheck(std::string(a) == std::string(b), #a " == " #b, __FILE__, __LINE__)

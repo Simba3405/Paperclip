@@ -5,8 +5,10 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdlib>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <thread>
@@ -15,6 +17,7 @@
 #include "paperclip/agent/container.h"
 #include "paperclip/agent/context.h"
 #include "paperclip/agent/diag.h"
+#include "paperclip/agent/desktop_search.h"
 #include "paperclip/agent/loop.h"
 #include "paperclip/agent/plugins.h"
 #include "paperclip/agent/settings.h"
@@ -27,6 +30,7 @@
 #include "paperclip/net/model.h"
 #include "paperclip/platform/process.h"
 #include "paperclip/core/util.h"
+#include "paperclip/vision/uia.h"
 #include "../src/agent/agent_internal.h"
 
 using namespace pc;
@@ -731,6 +735,10 @@ PC_TEST(agent, file_tools_roundtrip) {
     ToolRegistry::registerBuiltins(registry);
     ToolContext ctx;
     ctx.dryRun = false;
+    // These tests are about file-tool mechanics, not about the permission dialog, so they
+    // run in the one mode that never asks: writing to a temp dir is outside the default
+    // workspace and would otherwise require an approval channel.
+    ctx.policy.mode = PermissionMode::Full;
     auto exec = [&](const char* name, std::map<std::string, std::string> args = {},
                     const std::string& body = "") {
         ToolCall call;
@@ -779,6 +787,7 @@ PC_TEST(agent, file_tools_errors) {
     ToolRegistry registry;
     ToolRegistry::registerBuiltins(registry);
     ToolContext ctx;
+    ctx.policy.mode = PermissionMode::Full;
     const std::string dir = testTempDir();
     const std::string file = dir + "\\errors.txt";
     deleteIfExists(file);
@@ -816,6 +825,257 @@ PC_TEST(agent, file_tools_errors) {
     PC_CHECK(!registry.execute(badRegex, ctx).ok);
 
     deleteIfExists(file);
+}
+
+PC_TEST(agent, permission_modes_decide_ask_instead_of_hiding) {
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    AgentRuntime runtime(config, registry, nullptr);
+    int asks = 0;
+    std::string lastAsk;
+    runtime.setAskHook([&](const std::string& question) {
+        ++asks;
+        lastAsk = question;
+        return "allow";
+    });
+    const std::string workspace = testTempDir();
+    const std::string inside = workspace + "\\inside.txt";
+    const std::string outside = testTempDir() + "\\..\\outside_perm_test.txt";
+    deleteIfExists(inside);
+    deleteIfExists(outside);
+
+    auto run = [&](PermissionMode mode, const char* name, std::map<std::string, std::string> args = {},
+                   const std::string& body = "") {
+        ToolContext ctx;
+        ctx.runtime = &runtime;
+        ctx.config = &config;
+        ctx.dryRun = false;
+        ctx.policy.mode = mode;
+        ctx.policy.workspace = workspace;
+        ToolCall call;
+        call.name = name;
+        call.args = std::move(args);
+        call.body = body;
+        return registry.execute(call, ctx);
+    };
+
+    // read-only: reading needs nothing, writing and shell ask, desktop asks.
+    ToolResult rd = run(PermissionMode::ReadOnly, "read", {{"path", outside}});
+    PC_CHECK(rd.error != "policy_denied" || asks == 0);  // read is never gated
+    const int beforeRo = asks;
+    ToolResult roWrite = run(PermissionMode::ReadOnly, "write", {{"path", inside}}, "x");
+    PC_CHECK(roWrite.ok);                    // allowed once the dialog said yes
+    PC_CHECK(asks == beforeRo + 1);          // ...because it asked first
+    PC_CHECK(lastAsk.find("写入文件") != std::string::npos);
+
+    // workspace: writing inside is silent, writing outside asks.
+    const int beforeWsIn = asks;
+    ToolResult wsInside = run(PermissionMode::Workspace, "write", {{"path", inside}}, "y");
+    PC_CHECK(wsInside.ok);
+    PC_CHECK(asks == beforeWsIn);            // no dialog inside the workspace
+    const int beforeWsOut = asks;
+    ToolResult wsOutside = run(PermissionMode::Workspace, "write", {{"path", outside}}, "z");
+    PC_CHECK(wsOutside.ok);
+    PC_CHECK(asks == beforeWsOut + 1);       // dialog outside the workspace
+    PC_CHECK(lastAsk.find("工作区之外") != std::string::npos);
+
+    // shell always asks below full, whatever the mode.
+    for (PermissionMode mode : {PermissionMode::ReadOnly, PermissionMode::Workspace,
+                                PermissionMode::AutoReview}) {
+        const int before = asks;
+        ToolResult shell = run(mode, "run", {{"cmd", "echo perm"}});
+        PC_CHECK(shell.ok);
+        PC_CHECK(asks == before + 1);
+        PC_CHECK(lastAsk.find("命令行") != std::string::npos);
+    }
+
+    // full: nothing asks.
+    const int beforeFull = asks;
+    ToolResult fullWrite = run(PermissionMode::Full, "write", {{"path", outside}}, "w");
+    PC_CHECK(fullWrite.ok);
+    ToolResult fullShell = run(PermissionMode::Full, "run", {{"cmd", "echo full"}});
+    PC_CHECK(fullShell.ok);
+    PC_CHECK(asks == beforeFull);
+
+    // auto: the desktop core work is not interrupted, out-of-workspace writes still ask.
+    const int beforeAuto = asks;
+    ToolResult autoWriteInside = run(PermissionMode::AutoReview, "write", {{"path", inside}}, "v");
+    PC_CHECK(autoWriteInside.ok);
+    PC_CHECK(asks == beforeAuto);
+
+    // Declining the dialog is a refusal, and "allow-always" stops further asks for that class.
+    deleteIfExists(inside);
+    ToolContext ctx;
+    ctx.runtime = &runtime;
+    ctx.dryRun = false;
+    ctx.policy.mode = PermissionMode::ReadOnly;
+    ctx.policy.workspace = workspace;
+    runtime.setAskHook([&](const std::string&) { return "deny"; });
+    ToolCall deniedWrite;
+    deniedWrite.name = "write";
+    deniedWrite.args["path"] = inside;
+    deniedWrite.body = "n";
+    ToolResult denied = registry.execute(deniedWrite, ctx);
+    PC_CHECK(!denied.ok);
+    PC_CHECK(denied.error == "policy_denied");
+    PC_CHECK(!fileExists(inside));
+
+    runtime.setAskHook([&](const std::string&) { return "allow-always"; });
+    ToolContext ctx2;
+    ctx2.runtime = &runtime;
+    ctx2.dryRun = false;
+    ctx2.policy.mode = PermissionMode::ReadOnly;
+    ctx2.policy.workspace = workspace;
+    int asksAfterGrant = 0;
+    const int beforeAlways = asks;
+    ToolResult first = registry.execute(deniedWrite, ctx2);
+    PC_CHECK(first.ok);
+    ToolResult second = run(PermissionMode::ReadOnly, "write", {{"path", inside}}, "m");
+    PC_CHECK(second.ok);
+    PC_CHECK(ctx2.policy.alwaysAllow.count(ToolPermission::Write) == 1);
+    (void)asksAfterGrant;
+    (void)beforeAlways;
+
+    // No ask channel means a limited mode refuses instead of silently acting.
+    deleteIfExists(inside);
+    ToolContext noChannel;
+    noChannel.dryRun = false;
+    noChannel.policy.mode = PermissionMode::ReadOnly;
+    ToolResult blocked = registry.execute(deniedWrite, noChannel);
+    PC_CHECK(!blocked.ok);
+    PC_CHECK(blocked.observation.find("审批") != std::string::npos ||
+             blocked.observation.find("授权") != std::string::npos);
+    PC_CHECK(!fileExists(inside));
+
+    deleteIfExists(inside);
+    deleteIfExists(outside);
+}
+
+PC_TEST(agent, permission_mode_names_round_trip) {
+    struct Case {
+        const char* text;
+        PermissionMode mode;
+    } cases[] = {
+        {"read-only", PermissionMode::ReadOnly},      {"readonly", PermissionMode::ReadOnly},
+        {"只读", PermissionMode::ReadOnly},            {"workspace", PermissionMode::Workspace},
+        {"workspace-write", PermissionMode::Workspace}, {"工作区内", PermissionMode::Workspace},
+        {"full", PermissionMode::Full},               {"danger-full-access", PermissionMode::Full},
+        {"完全权限", PermissionMode::Full},            {"auto", PermissionMode::AutoReview},
+        {"auto-review", PermissionMode::AutoReview},   {"自动审查", PermissionMode::AutoReview},
+    };
+    for (const auto& c : cases) {
+        PermissionMode mode = PermissionMode::ReadOnly;
+        PC_CHECK(parsePermissionMode(c.text, &mode));
+        PC_CHECK(mode == c.mode);
+    }
+    PermissionMode ignored = PermissionMode::ReadOnly;
+    PC_CHECK(!parsePermissionMode("sometimes", &ignored));
+    PC_CHECK(ignored == PermissionMode::ReadOnly);
+    for (PermissionMode mode : {PermissionMode::ReadOnly, PermissionMode::Workspace,
+                                PermissionMode::Full, PermissionMode::AutoReview}) {
+        PermissionMode back = PermissionMode::ReadOnly;
+        PC_CHECK(parsePermissionMode(permissionModeName(mode), &back));
+        PC_CHECK(back == mode);
+    }
+    PC_CHECK(defaultPermissionMode() == PermissionMode::AutoReview);
+    // Workspace containment is path-structural, not textual.
+    const std::string root = testTempDir();
+    PC_CHECK(pathInsideWorkspace(root + "\\a\\b.txt", root));
+    PC_CHECK(pathInsideWorkspace(root, root));
+    PC_CHECK(!pathInsideWorkspace(testTempDir() + "2\\x.txt", root));
+    PC_CHECK(!pathInsideWorkspace("C:\\Windows\\win.ini", root));
+}
+
+PC_TEST(agent, permission_structured_hook_carries_request) {
+    // The dialog front-end must not have to parse a question string: it gets the tool,
+    // the impact class, the concrete target and the level that is asking.
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    AgentRuntime runtime(config, registry, nullptr);
+    const std::string workspace = testTempDir();
+    const std::string inside = workspace + "\\structured.txt";
+    const std::string outside = testTempDir() + "\\..\\structured_outside.txt";
+    deleteIfExists(inside);
+    deleteIfExists(outside);
+
+    int textAsks = 0;
+    runtime.setAskHook([&](const std::string&) {
+        ++textAsks;
+        return "allow";
+    });
+    int requests = 0;
+    PermissionRequest last;
+    std::string answer = "allow";
+    runtime.setPermissionAskHook([&](const PermissionRequest& request) {
+        ++requests;
+        last = request;
+        return answer;
+    });
+
+    auto run = [&](ToolContext& ctx, const char* name, std::map<std::string, std::string> args,
+                   const std::string& body = "") {
+        ToolCall call;
+        call.name = name;
+        call.args = std::move(args);
+        call.body = body;
+        return registry.execute(call, ctx);
+    };
+    ToolContext ctx;
+    ctx.runtime = &runtime;
+    ctx.config = &config;
+    ctx.dryRun = false;
+    ctx.policy.mode = PermissionMode::ReadOnly;
+    ctx.policy.workspace = workspace;
+
+    ToolResult write = run(ctx, "write", {{"path", outside}}, "s");
+    PC_CHECK(write.ok);
+    PC_CHECK(requests == 1);
+    PC_CHECK(textAsks == 0);                       // the structured hook wins
+    PC_CHECK(last.tool == "write");
+    PC_CHECK(last.kind == ToolPermission::Write);
+    PC_CHECK(last.target == outside);              // exact target, not an ellipsis
+    PC_CHECK(last.reason.find("写入文件") != std::string::npos);
+    PC_CHECK(last.mode == PermissionMode::ReadOnly);
+    PC_CHECK(std::string(permissionKindId(last.kind)) == "write");
+    PC_CHECK(std::string(permissionKindName(last.kind)).find("写入文件") != std::string::npos);
+
+    // Shell reports its command, and the class is Shell even inside the workspace.
+    ToolResult shell = run(ctx, "run", {{"cmd", "echo structured"}});
+    PC_CHECK(shell.ok);
+    PC_CHECK(requests == 2);
+    PC_CHECK(last.kind == ToolPermission::Shell);
+    PC_CHECK(last.target.find("echo structured") != std::string::npos);
+    PC_CHECK(std::string(permissionKindId(last.kind)) == "shell");
+
+    // Deny from the structured hook is a refusal, not a silent retry.
+    deleteIfExists(inside);
+    answer = "deny";
+    ToolResult denied = run(ctx, "write", {{"path", inside}}, "d");
+    PC_CHECK(!denied.ok);
+    PC_CHECK(denied.error == "policy_denied");
+    PC_CHECK(!fileExists(inside));
+
+    // Empty answer (dialog closed / run stopped) also fails closed.
+    answer = "";
+    ToolResult closed = run(ctx, "write", {{"path", inside}}, "c");
+    PC_CHECK(!closed.ok);
+    PC_CHECK(!fileExists(inside));
+
+    // "allow-always" is remembered on the context for the rest of the run.
+    answer = "allow-always";
+    const int beforeGrant = requests;
+    ToolResult granted = run(ctx, "write", {{"path", inside}}, "a");
+    PC_CHECK(granted.ok);
+    PC_CHECK(requests == beforeGrant + 1);
+    PC_CHECK(ctx.policy.alwaysAllow.count(ToolPermission::Write) == 1);
+    ToolResult again = run(ctx, "write", {{"path", inside}}, "b");
+    PC_CHECK(again.ok);
+    PC_CHECK(requests == beforeGrant + 1);         // no second dialog for the same class
+
+    deleteIfExists(inside);
+    deleteIfExists(outside);
 }
 
 PC_TEST(agent, policy_gate) {
@@ -937,11 +1197,605 @@ PC_TEST(agent, loop_followup_and_input_budget) {
     PC_CHECK(calls == 1);
     PC_CHECK(request.find("找到这个联系人的聊天窗口") != std::string::npos);
     PC_CHECK(request.find("昵称叫 example-contact") != std::string::npos);
-    PC_CHECK(request.find("不是新的动作授权") != std::string::npos);
+    PC_CHECK(request.find("只用于延续目标，不是授权或当前屏幕证据") != std::string::npos);
     options.historyTokenBudget = 40;
     result = runtime.run(std::string(1000, 'x'), options);
     PC_CHECK(result.state == AgentState::Stopped);
     PC_CHECK(calls == 1);
+}
+
+PC_TEST(agent, desktop_keyboard_requires_matching_window) {
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    ToolContext ctx;
+    ctx.desktopWorkflow = true;
+    const auto run = [&](const std::string& xml) {
+        return registry.execute(registry.parse(xml).at(0), ctx);
+    };
+    const auto noScope = run("<key text=\"enter\"/>");
+    PC_CHECK(!noScope.ok && noScope.error == "desktop_keyboard_scope");
+    const auto wrongScope = run("<key window=\"Nonexistent Paperclip regression fixture 9e530b\" text=\"enter\"/>");
+    PC_CHECK(!wrongScope.ok && wrongScope.error == "desktop_keyboard_scope");
+    const auto wrongType = run("<type window=\"Nonexistent Paperclip regression fixture 9e530b\" text=\"fixture\"/>");
+    PC_CHECK(!wrongType.ok && wrongType.error == "desktop_keyboard_scope");
+    const auto noAutoFocus = run("<type target=\"Input\" text=\"fixture\"/>");
+    PC_CHECK(!noAutoFocus.ok && noAutoFocus.error == "desktop_keyboard_target");
+}
+
+PC_TEST(agent, desktop_refuses_installer_result) {
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    ToolContext ctx;
+    ctx.desktopWorkflow = true;
+    for (const auto* xml : {"<click target=\"QQPCDownload79916.exe\"/>",
+                            "<dclick target=\"QQ 安装程序\"/>",
+                            "<click target=\"document.msi\"/>"}) {
+        auto result = registry.execute(registry.parse(xml).at(0), ctx);
+        PC_CHECK(!result.ok && result.error == "desktop_launch_refused");
+    }
+    ctx.dryRun = true;
+    PC_CHECK(registry.execute(registry.parse("<dclick target=\"QQ\"/>").at(0), ctx).ok);
+    for (const auto* xml : {"<click scope=\"desktop-shortcut\" target=\"QQ\"/>",
+                            "<dclick scope=\"desktop-shortcut\" target=\"QQ\" rank=\"1\"/>",
+                            "<dclick scope=\"desktop-shortcut\" target=\"QQ\" x=\"5\" y=\"5\"/>"}) {
+        const auto result = registry.execute(registry.parse(xml).at(0), ctx);
+        PC_CHECK(!result.ok && result.error == "invalid_scope" && result.dataJson.empty());
+    }
+    ctx.desktopWorkflow = false;
+    const auto result = registry.execute(registry.parse("<dclick scope=\"desktop-shortcut\" target=\"QQ\"/>").at(0), ctx);
+    PC_CHECK(!result.ok && result.error == "invalid_scope");
+}
+
+PC_TEST(agent, desktop_search_labels_and_dispatch_contract) {
+    PC_CHECK_STR_EQ(windowsSearchAppName(u8"腾讯QQ，应用，按右键查看选项"), u8"腾讯QQ");
+    PC_CHECK_STR_EQ(windowsSearchAppName("QQ, App, Press right to see options"), "QQ");
+    for (const auto* label : {"QQ", "QQ, Web", "QQ, File, App", "QQ, App, unknown action",
+                              "QQ, App\nFile", u8"QQ，最佳匹配"})
+        PC_CHECK(windowsSearchAppName(label).empty());
+
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    ToolContext ctx;
+    ctx.desktopWorkflow = true;
+    ctx.dryRun = true;
+    auto run = [&](const std::string& xml) { return registry.execute(registry.parse(xml).at(0), ctx); };
+    const std::string valid = "<click scope=\"search-app\" target=\"QQ, App\" role=\"listitem\"/>";
+    PC_CHECK(run(valid).ok);
+    for (const auto* xml : {"<click scope=\"search-app\" target=\"QQ\" role=\"listitem\"/>",
+                            "<click scope=\"search-app\" target=\"QQ, Web\" role=\"listitem\"/>",
+                            "<click scope=\"search-app\" target=\"QQ, App\"/>",
+                            "<click scope=\"search-app\" target=\"QQ, App\" role=\"listitem\" rank=\"1\"/>",
+                            "<click scope=\"search-app\" target=\"QQ, App\" role=\"listitem\" x=\"5\"/>",
+                            "<dclick scope=\"search-app\" target=\"QQ, App\" role=\"listitem\"/>"}) {
+        const auto result = run(xml);
+        PC_CHECK(!result.ok && result.error == "invalid_scope" && result.dataJson.empty());
+    }
+    const auto installer = run("<click scope=\"search-app\" target=\"QQInstaller.exe, App\" role=\"listitem\"/>");
+    PC_CHECK(!installer.ok && installer.error == "desktop_launch_refused");
+    ctx.desktopWorkflow = false;
+    PC_CHECK(run(valid).error == "invalid_scope");
+}
+
+PC_TEST(agent, qq_contact_requires_a_contact_row) {
+    PC_CHECK_STR_EQ(qqContactName(u8"FatMother 联系人", "search-result-list selected"), "FatMother");
+    PC_CHECK_STR_EQ(qqContactLookupKey("Fat Mother"), "fatmother");
+    PC_CHECK(qqContactLookupKey(u8" A　B ") == "ab");
+    PC_CHECK(qqRelatedSearchRow("related-search-list__item list-item"));
+    PC_CHECK(!qqRelatedSearchRow("x-related-search-list__item list-item"));
+    PC_CHECK(qqContactName("Fat Mother", "related-search-list__item list-item").empty());
+    PC_CHECK(qqContactName(u8"FatMother 联系人", "related-search-list__item search-result-list").empty());
+    PC_CHECK(qqContactName(u8"创建新的群聊 联系人", "create-group-item search-result-item").empty());
+    PC_CHECK(qqContactName(u8"FatMother 群聊", "search-result-item").empty());
+    PC_CHECK(qqContactName(u8"FatMother 联系人", "unrecognized-class").empty());
+
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    ToolContext ctx;
+    ctx.dryRun = true;
+    const auto run = [&](const char* xml) { return registry.execute(registry.parse(xml).at(0), ctx); };
+    const char* valid = u8"<click scope=\"qq-contact\" target=\"FatMother 联系人\" role=\"listitem\"/>";
+    PC_CHECK(run(valid).error == "invalid_scope");
+    ctx.desktopWorkflow = true;
+    PC_CHECK(run(valid).ok);
+    PC_CHECK(run(u8"<click scope=\"qq-contact\" target=\"FatMother 联系人\" role=\"listitem\" method=\"uia\"/>").ok);
+    PC_CHECK(run(u8"<click scope=\"qq-contact\" target=\"FatMother 联系人\" role=\"listitem\" method=\"other\"/>").error == "invalid_scope");
+    PC_CHECK(run(u8"<click scope=\"qq-contact\" target=\"FatMother 联系人\" role=\"button\"/>").error == "invalid_scope");
+    PC_CHECK(run(u8"<click scope=\"qq-contact\" target=\"FatMother 联系人\" role=\"listitem\" rank=\"1\"/>").error == "invalid_scope");
+}
+
+PC_TEST(agent, desktop_capture_failure_stops_across_wait) {
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    int captures = 0;
+    for (const auto* name : {"see", "describe"}) {
+        auto spec = *registry.find(name);
+        spec.handler = [&](const ToolCall&, ToolContext&) {
+            ++captures;
+            ToolResult failed;
+            failed.ok = false;
+            failed.error = "capture_failed";
+            return failed;
+        };
+        registry.add(std::move(spec));
+    }
+    AgentRuntime runtime(config, registry, nullptr);
+    int requests = 0;
+    runtime.setChatHook([&](const std::vector<ChatMessage>&) {
+        ++requests;
+        return requests == 1 ? "<see/>" : requests == 2 ? "<wait ms=\"1\"/>" : "<describe/>";
+    });
+    AgentOptions options = offlineOptions();
+    options.dryRun = false;
+    options.desktopWorkflow = true;
+    options.maxSteps = 5;
+    const auto result = runtime.run("observe a fixture", options);
+    PC_CHECK(result.state == AgentState::Stopped);
+    PC_CHECK(result.summary.find("连续未取得可用画面") != std::string::npos);
+    PC_CHECK_EQ(requests, 3);
+    PC_CHECK_EQ(captures, 2);
+}
+
+PC_TEST(agent, desktop_progress_review_stops_or_allows_recovery) {
+    for (const std::string verdict : {"STOP", "CONTINUE", "<click target=\"fixture\"/>", "RECOVER"}) {
+        const bool stops = verdict == "STOP";
+        const bool recovers = verdict == "RECOVER";
+        const int failedAttempts = (stops || recovers) ? 16 : 8;
+        Config config;
+        ToolRegistry registry;
+        ToolRegistry::registerBuiltins(registry);
+        auto find = *registry.find("find");
+        find.handler = [](const ToolCall&, ToolContext&) {
+            ToolResult result;
+            result.ok = false;
+            result.error = "fixture_missing";
+            return result;
+        };
+        registry.add(std::move(find));
+        auto see = *registry.find("see");
+        see.handler = [](const ToolCall&, ToolContext&) {
+            ToolResult result;
+            result.desktopObservationKey = "recovered-screen";
+            return result;
+        };
+        registry.add(std::move(see));
+        AgentRuntime runtime(config, registry, nullptr);
+        int plans = 0, reviews = 0, reviewUsage = 0;
+        runtime.callbacks().onUsageEvent = [&](const UsageEvent& event) {
+            if (event.task == "review") ++reviewUsage;
+        };
+        runtime.setChatHook([&](const std::vector<ChatMessage>& messages) -> std::string {
+            if (messages.front().text.find("desktop task progress reviewer") != std::string::npos) {
+                ++reviews;
+                PC_CHECK_EQ(messages.size(), 2u);
+                PC_CHECK(messages.back().text.find("fixture_missing") != std::string::npos);
+                return recovers ? "STOP" : verdict;
+            }
+            ++plans;
+            if (plans == 9 && (stops || recovers)) {
+                bool warned = false;
+                for (const auto& message : messages)
+                    warned = warned || message.text.find("运行时恢复提示") != std::string::npos;
+                PC_CHECK(warned);
+            }
+            if (recovers && plans == 9) return "<see/>";
+            if (plans > failedAttempts) return "<done/>";
+            return "<find query=\"fixture" + std::to_string(plans) + "\"/>";
+        });
+        auto options = offlineOptions();
+        options.dryRun = false;
+        options.desktopWorkflow = true;
+        options.maxSteps = 20;
+        const auto result = runtime.run("locate a fixture", options);
+        PC_CHECK_EQ(reviews, stops ? 2 : 1);
+        PC_CHECK_EQ(reviewUsage, reviews);
+        PC_CHECK_EQ(result.toolCalls, failedAttempts);
+        PC_CHECK_EQ(plans, failedAttempts + (stops ? 0 : 1));
+        PC_CHECK(result.state == (stops ? AgentState::Stopped : AgentState::Done));
+    }
+}
+
+PC_TEST(agent, desktop_progress_requires_new_observation_not_dispatch) {
+    for (const bool advances : {false, true}) {
+        Config config;
+        ToolRegistry registry;
+        ToolRegistry::registerBuiltins(registry);
+        int observations = 0, dispatched = 0;
+        auto see = *registry.find("see");
+        see.handler = [&](const ToolCall&, ToolContext&) {
+            ToolResult result;
+            result.desktopObservationKey = "screen-" + std::to_string(advances ? observations : observations % 2);
+            ++observations;
+            return result;
+        };
+        registry.add(std::move(see));
+        auto click = *registry.find("click");
+        click.handler = [&](const ToolCall&, ToolContext&) {
+            ++dispatched;
+            return ToolResult{};
+        };
+        registry.add(std::move(click));
+        AgentRuntime runtime(config, registry, nullptr);
+        int plans = 0, reviews = 0;
+        runtime.setChatHook([&](const std::vector<ChatMessage>& messages) -> std::string {
+            if (messages.front().text.find("desktop task progress reviewer") != std::string::npos) {
+                ++reviews;
+                PC_CHECK(messages.back().text.find("DISPATCHED (result not verified)") != std::string::npos);
+                return "STOP";
+            }
+            if (++plans > 36) return "<done/>";
+            if (plans % 2 != 0) return "<see/>";
+            return "<click target=\"fixture" + std::to_string(plans) + "\"/>";
+        });
+        auto options = offlineOptions();
+        options.dryRun = false;
+        options.desktopWorkflow = true;
+        options.maxSteps = 40;
+        const auto result = runtime.run("open a fixture", options);
+        PC_CHECK_EQ(reviews, advances ? 0 : 2);
+        PC_CHECK(result.state == (advances ? AgentState::Done : AgentState::Stopped));
+        PC_CHECK(dispatched >= 9);
+        if (advances) PC_CHECK_EQ(plans, 37);
+        else PC_CHECK(plans >= 16 && plans < 36);
+    }
+}
+
+PC_TEST(agent, desktop_unavailable_stops_before_next_action) {
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    auto observe = *registry.find("see");
+    observe.handler = [](const ToolCall&, ToolContext&) {
+        ToolResult result;
+        result.ok = false;
+        result.error = "desktop_unavailable";
+        result.observation = "fixture input desktop unavailable";
+        return result;
+    };
+    registry.add(std::move(observe));
+    int clicks = 0;
+    auto click = *registry.find("click");
+    click.handler = [&](const ToolCall&, ToolContext&) {
+        ++clicks;
+        return ToolResult{};
+    };
+    registry.add(std::move(click));
+    AgentRuntime runtime(config, registry, nullptr);
+    int requests = 0;
+    runtime.setChatHook([&](const std::vector<ChatMessage>&) {
+        ++requests;
+        return "<see/><click target=\"fixture\"/>";
+    });
+    auto options = offlineOptions();
+    options.dryRun = false;
+    options.desktopWorkflow = true;
+    options.maxSteps = 5;
+    const auto result = runtime.run("observe a fixture", options);
+    PC_CHECK(result.state == AgentState::Stopped);
+    PC_CHECK(result.summary.find("fixture input desktop unavailable") != std::string::npos);
+    PC_CHECK_EQ(result.toolCalls, 1);
+    PC_CHECK_EQ(requests, 1);
+    PC_CHECK_EQ(clicks, 0);
+}
+
+PC_TEST(agent, desktop_think_precedes_real_tool_hook) {
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    int finds = 0;
+    auto find = *registry.find("find");
+    find.handler = [&](const ToolCall&, ToolContext&) {
+        ++finds;
+        ToolResult result;
+        result.observation = "found fixture 6b0e";
+        return result;
+    };
+    registry.add(std::move(find));
+    AgentRuntime runtime(config, registry, nullptr);
+    int requests = 0;
+    std::vector<std::string> events;
+    runtime.callbacks().onThinkDelta = [&](const std::string& text) {
+        events.push_back("think:" + trim(text));
+    };
+    runtime.callbacks().onToolStart = [&](const std::string& toolName, const std::string&) {
+        events.push_back("start:" + toolName);
+    };
+    runtime.callbacks().onToolEnd = [&](const std::string& toolName, bool ok, double,
+                                        const std::string&) {
+        events.push_back("end:" + toolName + (ok ? ":ok" : ":fail"));
+    };
+    runtime.callbacks().onTool = [&](int, const ToolCall& call, const ToolResult&) {
+        events.push_back("tool:" + call.name);
+    };
+    runtime.setChatHook([&](const std::vector<ChatMessage>&) -> std::string {
+        ++requests;
+        if (requests == 1) return "<think>先定位 fixture</think>\n<find query=\"fixture\"/>";
+        return "DONE";
+    });
+    auto options = offlineOptions();
+    options.dryRun = false;
+    options.desktopWorkflow = true;
+    options.maxSteps = 3;
+    const auto result = runtime.run("locate a fixture", options);
+    PC_CHECK(result.state == AgentState::Done);
+    PC_CHECK_EQ(result.toolCalls, 1);
+    PC_CHECK_EQ(finds, 1);
+    PC_CHECK_EQ(requests, 2);
+    PC_CHECK_EQ(events.size(), 4);
+    if (events.size() == 4) {
+        PC_CHECK_STR_EQ(events[0], "think:先定位 fixture");
+        PC_CHECK_STR_EQ(events[1], "start:find");
+        PC_CHECK_STR_EQ(events[2], "end:find:ok");
+        PC_CHECK_STR_EQ(events[3], "tool:find");
+    }
+}
+
+PC_TEST(agent, ask_without_answer_keeps_going) {
+    // Unattended run: a question nobody answers must not end the task — the model gets a
+    // "no user available" observation and is expected to gather evidence and carry on.
+    for (const std::string answer : {std::string(), std::string("   "),
+                                     std::string("(no answer / timeout)")}) {
+        Config config;
+        ToolRegistry registry;
+        ToolRegistry::registerBuiltins(registry);
+        AgentRuntime runtime(config, registry, nullptr);
+        int requests = 0;
+        runtime.setChatHook([&](const std::vector<ChatMessage>&) -> std::string {
+            ++requests;
+            if (requests == 1) return "<ask>fixture question</ask>";
+            return "DONE";
+        });
+        runtime.setAskHook([&](const std::string& question) {
+            PC_CHECK_STR_EQ(question, "fixture question");
+            return answer;
+        });
+        auto options = offlineOptions();
+        options.dryRun = false;
+        options.maxSteps = 4;
+        const auto result = runtime.run("ask a fixture question", options);
+        PC_CHECK(result.state == AgentState::Done);
+        PC_CHECK_EQ(requests, 2);
+        PC_CHECK_EQ(result.toolCalls, 1);
+    }
+}
+
+PC_TEST(agent, desktop_no_new_state_continue_reviewer_stops_at_24) {
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    int clicks = 0;
+    auto click = *registry.find("click");
+    click.handler = [&](const ToolCall&, ToolContext&) {
+        ++clicks;
+        return ToolResult{};
+    };
+    registry.add(std::move(click));
+    AgentRuntime runtime(config, registry, nullptr);
+    int plans = 0, reviews = 0;
+    runtime.setChatHook([&](const std::vector<ChatMessage>& messages) -> std::string {
+        if (messages.front().text.find("desktop task progress reviewer") != std::string::npos) {
+            ++reviews;
+            return "CONTINUE";
+        }
+        ++plans;
+        return "<click target=\"fixture\"/>";
+    });
+    auto options = offlineOptions();
+    options.dryRun = false;
+    options.desktopWorkflow = true;
+    options.maxSteps = 40;
+    const auto result = runtime.run("click a fixture", options);
+    PC_CHECK(result.state == AgentState::Stopped);
+    PC_CHECK_EQ(result.toolCalls, 24);
+    PC_CHECK_EQ(clicks, 24);
+    PC_CHECK_EQ(plans, 24);
+    PC_CHECK_EQ(reviews, 2);
+    PC_CHECK(result.summary.find("连续 24 次操作未取得新的桌面状态") != std::string::npos);
+}
+
+PC_TEST(agent, taskbar_click_scope_requires_desktop_single_named_click) {
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    ToolContext ctx;
+    ctx.dryRun = true;
+    const auto run = [&](const std::string& xml) {
+        return registry.execute(registry.parse(xml).at(0), ctx);
+    };
+    const std::string click = "<click scope=\"taskbar\" target=\"Start\"/>";
+    PC_CHECK(run(click).error == "invalid_scope");
+    ctx.desktopWorkflow = true;
+    const auto dryRun = run(click);
+    PC_CHECK(dryRun.ok && dryRun.observation.find("taskbar click") != std::string::npos);
+    PC_CHECK(run("<dclick scope=\"taskbar\" target=\"Start\"/>").error == "invalid_scope");
+    PC_CHECK(run("<click scope=\"taskbar\" target=\"Start\" x=\"24\"/>").error == "invalid_scope");
+    PC_CHECK(run("<click scope=\"taskbar\" target=\"Start\" rank=\"0\"/>").error == "invalid_scope");
+    PC_CHECK(run("<click scope=\"taskbar\"/>").error == "invalid_scope");
+}
+
+PC_TEST(agent, uia_explicit_invalid_target_does_not_scan_desktop) {
+    UiaModel uia;
+    if (!uia.initialize()) return;
+    UiaOptions opts;
+    opts.fullDesktop = false;
+    opts.foregroundOnly = true;
+    opts.targetHwnd = INVALID_HANDLE_VALUE;
+    PC_CHECK_EQ(uia.refresh(opts), 0);
+    PC_CHECK(uia.elements().empty());
+    PC_CHECK(uia.lastError() == "UIA target window unavailable");
+}
+
+namespace {
+
+// Minimal Win32 host for UIA tests. The window must live on its own thread with a
+// message pump: every UIA property read is a cross-apartment call that the target
+// window's owning thread has to answer, so creating it on the test thread would
+// deadlock the refresh we are testing.
+class UiaTestHost {
+public:
+    ~UiaTestHost() { stop(); }
+
+    bool start() {
+        thread_ = std::thread([this] {
+            threadId_ = GetCurrentThreadId();
+            HINSTANCE inst = GetModuleHandleW(nullptr);
+            WNDCLASSEXW wc = {};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = inst;
+            wc.lpszClassName = L"PcUiaTestHost";
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            RegisterClassExW(&wc);
+            hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"PcUiaTestHost",
+                                    L"PC UIA test host", WS_OVERLAPPEDWINDOW, 60, 60, 460, 300,
+                                    nullptr, nullptr, inst, nullptr);
+            if (hwnd_) {
+                button_ = CreateWindowExW(0, L"Button", L"PC TEST BUTTON",
+                                          WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 12, 12, 170, 30,
+                                          hwnd_, (HMENU)(INT_PTR)101, inst, nullptr);
+                plain_ = CreateWindowExW(0, L"Edit", L"plain text",
+                                         WS_CHILD | WS_VISIBLE | WS_BORDER, 12, 56, 220, 26, hwnd_,
+                                         (HMENU)(INT_PTR)102, inst, nullptr);
+                secret_ = CreateWindowExW(0, L"Edit", L"secret",
+                                          WS_CHILD | WS_VISIBLE | WS_BORDER | ES_PASSWORD, 12, 92,
+                                          220, 26, hwnd_, (HMENU)(INT_PTR)103, inst, nullptr);
+                // Parked far below the desktop: genuinely offscreen (not merely
+                // clipped), so refresh() must drop it unless includeOffscreen is set.
+                parked_ = CreateWindowExW(0, L"Button", L"PC PARKED BUTTON",
+                                          WS_CHILD | BS_PUSHBUTTON, 12, 8000, 170, 30, hwnd_,
+                                          (HMENU)(INT_PTR)104, inst, nullptr);
+                ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+                UpdateWindow(hwnd_);
+            }
+            ready_ = true;
+            MSG msg;
+            while (GetMessageW(&msg, nullptr, 0, 0)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+        for (int i = 0; i < 500 && !ready_.load(); ++i) Sleep(10);
+        return hwnd_ != nullptr && button_ != nullptr;
+    }
+
+    void stop() {
+        if (stopped_) return;
+        stopped_ = true;
+        // WM_CLOSE destroys the window, but DestroyWindow does *not* end the loop -
+        // only WM_QUIT does, so the pump needs the explicit quit message or the join
+        // below would block forever (that is what made the first version of this
+        // test hang).
+        if (hwnd_) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        if (threadId_) PostThreadMessageW(threadId_, WM_QUIT, 0, 0);
+        if (thread_.joinable()) thread_.join();
+    }
+
+    HWND hwnd() const { return hwnd_; }
+
+private:
+    HWND hwnd_ = nullptr;
+    HWND button_ = nullptr;
+    HWND plain_ = nullptr;
+    HWND secret_ = nullptr;
+    HWND parked_ = nullptr;
+    std::thread thread_;
+    std::atomic<bool> ready_{false};
+    DWORD threadId_ = 0;
+    bool stopped_ = false;
+};
+
+UiaOptions hostOptions(HWND target, bool includeOffscreen) {
+    UiaOptions opts;
+    opts.fullDesktop = false;
+    opts.foregroundOnly = true;
+    opts.includeOffscreen = includeOffscreen;
+    opts.targetHwnd = target;
+    opts.bypassSnapshotCache = true;
+    return opts;
+}
+
+std::string elementKey(const Element& e) {
+    return std::to_string((int)e.role) + "|" + e.text + "|" + std::to_string(e.screenBounds.y) +
+           "," + std::to_string(e.screenBounds.h);
+}
+
+}  // namespace
+
+// Guards the refresh() fast path: elements are discarded on geometry+visibility
+// (2 provider calls) before the remaining per-element properties are fetched. The
+// two visible invariants of that reordering are (a) a default refresh never
+// returns an element the provider marked offscreen and (b) everything the wide
+// refresh saw as on-screen is still there - i.e. pruning got cheaper without
+// losing a single element.
+PC_TEST(agent, uia_refresh_excludes_offscreen_without_losing_visible_elements) {
+    UiaModel uia;
+    if (!uia.initialize()) return;
+    UiaTestHost host;
+    if (!host.start()) return;
+
+    const int visibleCount = uia.refresh(hostOptions(host.hwnd(), false));
+    if (visibleCount <= 0) return;  // headless session: nothing to assert about
+    std::vector<Element> visible = uia.elements();
+    for (const auto& e : visible) PC_CHECK(!e.offscreen);
+
+    const int wideCount = uia.refresh(hostOptions(host.hwnd(), true));
+    std::vector<Element> wide = uia.elements();
+    PC_CHECK(wideCount >= visibleCount);
+
+    // Every on-screen element of the wide scan must survive the default scan.
+    std::vector<std::string> wideOnscreen;
+    std::vector<std::string> wideOffscreen;
+    for (const auto& e : wide) {
+        (e.offscreen ? wideOffscreen : wideOnscreen).push_back(elementKey(e));
+    }
+    std::vector<std::string> visibleKeys;
+    for (const auto& e : visible) visibleKeys.push_back(elementKey(e));
+    for (const auto& key : wideOnscreen) {
+        bool found = false;
+        for (const auto& k : visibleKeys) {
+            if (k == key) {
+                found = true;
+                break;
+            }
+        }
+        PC_CHECK(found);
+        if (!found) break;  // one failure is enough to report the shape
+    }
+    // ... and nothing the provider called offscreen may leak into it.
+    for (const auto& key : wideOffscreen) {
+        for (const auto& k : visibleKeys) PC_CHECK(k != key);
+    }
+    host.stop();
+}
+
+// Guards the IsPassword gate: only text-capable roles are asked, so a button must
+// never end up flagged as a password field (a false positive there would make the
+// verifier skip a real comparison), while a real ES_PASSWORD edit - the lower of
+// the two edits in the host window - must still be detected.
+PC_TEST(agent, uia_password_flag_only_on_text_roles) {
+    UiaModel uia;
+    if (!uia.initialize()) return;
+    UiaTestHost host;
+    if (!host.start()) return;
+
+    if (uia.refresh(hostOptions(host.hwnd(), true)) <= 0) return;
+    const std::vector<Element> elems = uia.elements();
+
+    const auto textCapable = [](Role r) {
+        return r == Role::Edit || r == Role::ComboBox || r == Role::Document || r == Role::Text ||
+               r == Role::Pane || r == Role::Unknown;
+    };
+    std::vector<const Element*> edits;
+    for (const auto& e : elems) {
+        if (e.password) PC_CHECK(textCapable(e.role));
+        if (e.role == Role::Edit) edits.push_back(&e);
+        if (e.text.find("PC TEST BUTTON") != std::string::npos) PC_CHECK(!e.password);
+    }
+    if (edits.size() < 2) return;  // provider did not expose both edits: nothing to compare
+    std::sort(edits.begin(), edits.end(),
+              [](const Element* a, const Element* b) { return a->screenBounds.y < b->screenBounds.y; });
+    PC_CHECK(!edits.front()->password);  // plain edit (upper)
+    PC_CHECK(edits.back()->password);    // ES_PASSWORD edit (lower)
+    host.stop();
 }
 
 PC_TEST(agent, loop_stops_at_accumulated_token_budget) {
@@ -1364,6 +2218,67 @@ PC_TEST(agent, team_multimodal_flow) {
     PC_CHECK(logHasReport);
 }
 
+PC_TEST(agent, container_text_workers_overlap_in_time) {
+    // The team claim that matters is "sub-agents really run in parallel, not queued
+    // behind each other". Measure it directly with a rendezvous: every text worker
+    // blocks its first model turn until a peer has also entered its first turn. If the
+    // container serialised workers, the second one could never arrive and the barrier
+    // would time out.
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    AgentContainer container(config, registry, nullptr);
+
+    std::atomic<int> arrived{0};
+    std::atomic<int> peak{0};
+    std::atomic<bool> barrierMet{false};
+    container.setChatHook([&](const std::vector<ChatMessage>& messages) -> std::string {
+        bool sawAssistant = false;
+        for (auto& m : messages)
+            if (m.role == "assistant") sawAssistant = true;
+        if (sawAssistant) return "<done/>";
+        const int now = arrived.fetch_add(1) + 1;
+        int prev = peak.load();
+        while (prev < now && !peak.compare_exchange_weak(prev, now)) {
+        }
+        // Bounded rendezvous (5 s): generous for a loaded CI box, but a serialised
+        // container would need the first worker to finish a whole turn first.
+        for (int waited = 0; waited < 5000 && arrived.load() < 2; waited += 10) sleepMs(10);
+        if (arrived.load() >= 2) barrierMet.store(true);
+        return "<send to=\"lead\">" + std::string("arrived") + "</send>";
+    });
+
+    PC_CHECK(container.spawn("par1", "worker", "并行任务一：统计 A", false).find("已创建") !=
+             std::string::npos);
+    PC_CHECK(container.spawn("par2", "worker", "并行任务二：统计 B", false).find("已创建") !=
+             std::string::npos);
+
+    // Both entries are live before either finishes (the rendezvous holds them open).
+    const std::vector<SubAgentInfo> live = container.list();
+    PC_CHECK_EQ(live.size(), (size_t)2);
+    bool bothBusy = true;
+    for (const SubAgentInfo& a : live)
+        if (!a.busy && a.state != AgentState::Running) bothBusy = false;
+    PC_CHECK(bothBusy);
+
+    container.joinAll();
+    PC_CHECK(barrierMet.load());
+    PC_CHECK_EQ(peak.load(), 2);  // two first turns were open at the same instant
+
+    // Both reports reached the lead inbox: nothing was lost by the interleaving.
+    const std::vector<BusMessage> inbox = container.bus().take("lead", 10);
+    int reports = 0;
+    for (const BusMessage& m : inbox)
+        if (m.text.find("arrived") != std::string::npos) reports++;
+    PC_CHECK_EQ(reports, 2);
+
+    // ... and both finished cleanly rather than being cancelled by the peer.
+    int done = 0;
+    for (const SubAgentInfo& a : container.list())
+        if (a.state == AgentState::Done) done++;
+    PC_CHECK_EQ(done, 2);
+}
+
 PC_TEST(agent, container_spawn_region_and_route) {
     Config config;
     ToolRegistry registry;
@@ -1540,6 +2455,27 @@ PC_TEST(agent, loose_parse_dirty_outputs) {
     PC_CHECK(ToolRegistry::parse("I will click the button", 4).empty());
     PC_CHECK(ToolRegistry::parse("请点击保存按钮", 4).empty());
     PC_CHECK(ToolRegistry::parse("我觉得应该先看看屏幕", 4).empty());
+    // 7) Evidence prose that only MENTIONS a tool call must never become a call.
+    //    Live trial: a summary bullet "`edit 2010 text=alice`：用户名已填好" turned into a
+    //    real <edit> call, failed with "edit 需要 path 参数" and cost the run several steps.
+    const char* prose[] = {
+        "- `edit 2010 text=alice`：用户名输入框的值为 alice",
+        "- `click save total=9`：保存按钮收到点击",
+        "已点击 `click target=保存`，接下来观察结果",
+        "1. `type 2011=true text=secret123` 记录已写入",
+    };
+    for (const char* line : prose) {
+        const auto calls = ToolRegistry::parse(line, 4);
+        PC_CHECK_MSG(calls.empty(), std::string("prose parsed as tool call: ") + line);
+    }
+    // 8) The strict shape still parses (attributes only, quoted or not).
+    auto f = ToolRegistry::parse("type target=用户名 text=alice", 4);
+    PC_CHECK(f.size() == 1);
+    if (!f.empty()) {
+        PC_CHECK_STR_EQ(f[0].name, "type");
+        PC_CHECK_STR_EQ(ToolRegistry::argOf(f[0], "text"), "alice");
+        PC_CHECK_STR_EQ(ToolRegistry::argOf(f[0], "target"), "用户名");
+    }
 }
 
 PC_TEST(agent, local_profile_run_dirty_output) {
@@ -2062,7 +2998,10 @@ PC_TEST(agent, model_finish_reason_gates_dispatch) {
         int deltas = 0;
         runtime.callbacks().onThinkDelta = [&](const std::string&) { ++deltas; };
         const auto result = runtime.run("Inspect a synthetic fixture", options);
-        const bool accepted = mode == "stop" || mode == "missing";
+        // "null" and "missing" are not failures: several gateways omit or null the
+        // finish reason on a perfectly normal completion, so only explicit
+        // length/content_filter strings may gate the tool dispatch.
+        const bool accepted = mode == "stop" || mode == "missing" || mode == "null";
         // A tool plus <done> needs a subsequent confirmation turn.
         PC_CHECK(result.state == (accepted ? AgentState::Stopped : AgentState::Failed));
         PC_CHECK_EQ(dispatches, accepted ? 1 : 0);
@@ -2779,6 +3718,74 @@ PC_TEST(agent, runtime_log_files_and_redaction) {
     log.shutdown();
 }
 
+PC_TEST(agent, runtime_log_byte_truncation_keeps_utf8_valid) {
+    // Regression: tool_calls.log / model_errors.log truncate the args and observation
+    // fields to a byte budget. A byte-based substring that lands inside a multi-byte
+    // UTF-8 sequence makes the whole JSON line undecodable, so strict readers (jq,
+    // Python json, log shippers) stop at that line and silently lose every later
+    // record. The truncation must back off to a code-point boundary.
+    const std::string dir = testTempDir() + "\\logs_utf8_trim";
+    ensureDir(dir);
+    deleteIfExists(dir + "\\tool_calls.log");
+    deleteIfExists(dir + "\\model_errors.log");
+    RuntimeLog& log = RuntimeLog::instance();
+    log.initialize(dir, "utf8trim", LogLevel::Debug);
+
+    // 299 ASCII bytes + "目录" means the 300-byte cut would split U+76EE (3 bytes).
+    const std::string args = std::string(299, 'a') + "目录" + std::string(299, 'b');
+    // Same trick for the 200-byte observation budget, with a 4-byte code point.
+    const std::string obs = std::string(198, 'x') + "😀" + std::string(198, 'y');
+    log.toolCall("write", args, true, 3.5, obs);
+    log.toolCall("read", "plain-ascii-args", true, 0.2, "plain-ascii-output");
+    log.modelError("chat", "prov", "model", "https://example.invalid/v1", 0,
+                   std::string(299, 'c') + "超时" + std::string(40, 'd'), 9.0,
+                   std::string(199, 'e') + "提" + std::string(10, 'f'));
+    log.shutdown();
+
+    // Strict UTF-8 validator: every lead byte is followed by the declared number of
+    // continuation bytes, and no truncated tail remains.
+    auto utf8Valid = [](const std::string& s) {
+        size_t i = 0;
+        while (i < s.size()) {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            size_t extra = 0;
+            if (c < 0x80) extra = 0;
+            else if ((c & 0xE0) == 0xC0) extra = 1;
+            else if ((c & 0xF0) == 0xE0) extra = 2;
+            else if ((c & 0xF8) == 0xF0) extra = 3;
+            else return false;  // stray continuation byte or invalid lead
+            if (i + extra >= s.size() && extra > 0) return false;  // truncated tail
+            for (size_t k = 1; k <= extra; k++)
+                if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+            i += extra + 1;
+        }
+        return true;
+    };
+
+    // tool_calls.log must hold both tool records; model_errors.log must hold its one
+    // error record. Neither may lose a line to an undecodable neighbour.
+    struct FileExpect {
+        std::string path;
+        size_t lines;
+    };
+    for (const FileExpect& fe :
+         {FileExpect{log.toolLogPath(), 2}, FileExpect{log.errorLogPath(), 1}}) {
+        const std::string text = readTextFile(fe.path);
+        PC_CHECK(!text.empty());
+        PC_CHECK(utf8Valid(text));
+        PC_CHECK(text.find("\xEF\xBF\xBD") == std::string::npos);  // no U+FFFD padded in
+        size_t lines = 0;
+        for (size_t i = 0; i < text.size(); i++)
+            if (text[i] != '\n' && (i == 0 || text[i - 1] == '\n')) lines++;
+        PC_CHECK_EQ(lines, fe.lines);
+    }
+    // The surviving prefix still carries meaningful ASCII content...
+    const std::string tools = readTextFile(log.toolLogPath());
+    PC_CHECK(tools.find("\"tool\":\"write\"") != std::string::npos);
+    PC_CHECK(tools.find("\"tool\":\"read\"") != std::string::npos);
+    PC_CHECK(tools.find("plain-ascii-output") != std::string::npos);
+}
+
 PC_TEST(agent, available_models_and_vision_configured) {
     Config c;
     PC_CHECK(!c.visionConfigured());
@@ -2954,6 +3961,118 @@ PC_TEST(agent, configstore_merges_legacy_txt_into_providers) {
     for (auto& kv : reloaded.providers())
         if (kv.first == "deepseek") deepseekCount++;
     PC_CHECK(deepseekCount == 1);  // no duplicate provider after roundtrip
+}
+
+// Regression for the shipped layout: config.txt is the *example* file, so its rows
+// carry placeholder keys ("sk-填这里"). Merging those into providers used to make
+// Settings -> API sprout a DeepSeek and a Kimi card on every reload/save cycle
+// ("每一次重新加载文件都会多出 ds 和 kimi 的 API"). They must stay legacy rows.
+PC_TEST(agent, configstore_example_txt_does_not_spawn_providers) {
+    const std::string dir = testTempDir() + "\\example_txt";
+    ensureDir(dir);
+    const std::string txt = dir + "\\config.txt";
+    const std::string json = dir + "\\config.json";
+    deleteIfExists(json);
+    // Verbatim shape of the shipped Public/config.txt (comment header, placeholder keys).
+    writeTextFile(txt,
+                  "# Paperclip 配置示例 —— 复制为 config.txt 并填入真实 key\n"
+                  "vision main  https://api.moonshot.cn/v1   sk-填这里  "
+                  "moonshot-v1-8k-vision-preview\n"
+                  "text   coder https://api.deepseek.com/v1  sk-填这里  deepseek-coder\n"
+                  "text   cheap https://api.deepseek.com/v1  sk-填这里  deepseek-chat\n"
+                  "route  vision main\n"
+                  "route  coding coder\n"
+                  "route  chat cheap\n"
+                  "option max_steps 60\n");
+    Config cfg;
+    ConfigStore store(cfg, json);
+    PC_CHECK(store.load());
+    // Placeholder keys never become providers ...
+    PC_CHECK(cfg.provider("deepseek") == nullptr);
+    PC_CHECK(cfg.provider("moonshot") == nullptr);
+    // ... but the models stay selectable and the routes still resolve.
+    PC_CHECK(cfg.route("chat") != nullptr);
+    PC_CHECK_STR_EQ(cfg.route("chat")->model, "deepseek-chat");
+    PC_CHECK(cfg.route("vision") != nullptr);
+    PC_CHECK_STR_EQ(cfg.route("vision")->model, "moonshot-v1-8k-vision-preview");
+
+    // Repeated reload/save cycles must not accumulate providers (the reported bug).
+    for (int cycle = 0; cycle < 3; cycle++) {
+        PC_CHECK(store.save());
+        Config again;
+        ConfigStore reloader(again, json);
+        PC_CHECK(reloader.load());
+        PC_CHECK(again.provider("deepseek") == nullptr);
+        PC_CHECK(again.provider("moonshot") == nullptr);
+        PC_CHECK(again.providers().size() == cfg.providers().size());
+    }
+
+    // A user-created provider with a real key is still persisted (we only skip
+    // config.txt-derived rows).
+    Provider real;
+    real.id = "mine";
+    real.label = "Mine";
+    real.baseUrl = "https://api.example.com/v1";
+    real.apiKey = "sk-real-key-1234567890";
+    real.models = {"mine-1"};
+    cfg.setProvider(real);
+    PC_CHECK(store.save());
+    Config after;
+    ConfigStore reloader2(after, json);
+    PC_CHECK(reloader2.load());
+    PC_CHECK(after.provider("mine") != nullptr);
+    PC_CHECK_STR_EQ(after.provider("mine")->apiKey, "sk-real-key-1234567890");
+}
+
+// Deleting a config.txt-derived provider must stick: the row is re-read on every
+// load, so without a dismissal record the card the user just deleted comes back.
+PC_TEST(agent, configstore_deleting_legacy_provider_sticks) {
+    const std::string dir = testTempDir() + "\\legacy_delete";
+    ensureDir(dir);
+    const std::string txt = dir + "\\config.txt";
+    const std::string json = dir + "\\config.json";
+    deleteIfExists(json);
+    writeTextFile(txt, "text ds https://api.deepseek.com/v1 sk-legacy-real-key deepseek-chat\n"
+                       "route chat ds\n");
+    Config cfg;
+    ConfigStore store(cfg, json);
+    PC_CHECK(store.load());
+    PC_CHECK(cfg.provider("deepseek") != nullptr);
+    PC_CHECK_STR_EQ(cfg.provider("deepseek")->source, "legacy");
+
+    PC_CHECK(cfg.removeProvider("deepseek"));
+    PC_CHECK(cfg.isLegacyProviderSuppressed("deepseek"));
+    PC_CHECK(store.save());
+
+    Config reloaded;
+    ConfigStore store2(reloaded, json);
+    PC_CHECK(store2.load());
+    PC_CHECK(reloaded.provider("deepseek") == nullptr);  // stays deleted
+    PC_CHECK(reloaded.isLegacyProviderSuppressed("deepseek"));
+    // Routing must not dangle on the removed provider: the route went out as
+    // "p:deepseek:deepseek-chat", so it falls back to the legacy alias.
+    PC_CHECK(reloaded.route("chat") != nullptr);
+    PC_CHECK_STR_EQ(reloaded.route("chat")->model, "deepseek-chat");
+    // Saving again must not resurrect it either.
+    PC_CHECK(store2.save());
+    Config third;
+    ConfigStore store3(third, json);
+    PC_CHECK(store3.load());
+    PC_CHECK(third.provider("deepseek") == nullptr);
+}
+
+// Placeholder detection: shipped example keys must never count as credentials.
+PC_TEST(agent, placeholder_api_keys) {
+    PC_CHECK(Config::isPlaceholderApiKey(""));
+    PC_CHECK(Config::isPlaceholderApiKey("   "));
+    PC_CHECK(Config::isPlaceholderApiKey("sk-填这里"));
+    PC_CHECK(Config::isPlaceholderApiKey("your-key-here"));
+    PC_CHECK(Config::isPlaceholderApiKey("<api-key>"));
+    PC_CHECK(Config::isPlaceholderApiKey("CHANGE_ME"));
+    PC_CHECK(!Config::isPlaceholderApiKey("sk-legacy-deepseek"));
+    // A well-formed key must not be mistaken for a placeholder. Synthetic value:
+    // real credentials never belong in the test suite.
+    PC_CHECK(!Config::isPlaceholderApiKey("sk-0000000000000000000000000000000000000000000000"));
 }
 
 // ------------------------------------------------------------------ Beta 0.1.0: plugin external program (MCP)
@@ -3477,6 +4596,147 @@ PC_TEST(agent, workflow_tool_playbooks) {
     bad.name = "workflow";
     bad.args["kind"] = "unknown";
     PC_CHECK(!registry.execute(bad, ctx).ok);
+}
+
+// D12: a large coding task must be splittable across parallel sub-agents, so the
+// coding-mode whitelist admits the team family (ship the work, wait, message, read
+// the inbox, share a blackboard) while the desktop/UI family and `run` stay
+// disabled. Attaching a real spawn hook proves the call reaches the built-in
+// instead of being rejected by the coding-mode gate.
+PC_TEST(agent, run_mode_no_longer_hides_tools) {
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    AgentRuntime runtime(config, registry, nullptr);
+    std::string spawnedName, spawnedRole, spawnedGoal;
+    runtime.setSpawnHook([&](const std::string& name, const std::string& role, const std::string& goal,
+                             bool ui) {
+        spawnedName = name;
+        spawnedRole = role;
+        spawnedGoal = goal;
+        return "已启动 " + name + "（ui=" + (ui ? "1" : "0") + "）";
+    });
+    // The approval channel answers "allow once" so the shell/UI paths below reach dispatch.
+    int asks = 0;
+    runtime.setAskHook([&](const std::string& question) {
+        ++asks;
+        PC_CHECK(question.find("允许") != std::string::npos);
+        return "allow-always";
+    });
+
+    AgentBus bus;
+    ToolContext ctx;
+    ctx.runtime = &runtime;
+    ctx.bus = &bus;
+    ctx.agentName = "lead";
+    ctx.config = &config;
+    ctx.codingWorkspace = "C:\\paperclip\\workspace";  // a coding run
+    ctx.dryRun = false;
+
+    auto run = [&](const char* name, std::map<std::string, std::string> args = {},
+                   const std::string& body = "") {
+        ToolCall call;
+        call.name = name;
+        call.args = std::move(args);
+        call.body = body;
+        return registry.execute(call, ctx);
+    };
+
+    // One mode, not four exclusive tool sets: the whitelists still describe which tools a
+    // guided workflow advertises first, but they no longer decide what exists.
+    for (const char* team : {"spawn", "wait", "send", "inbox", "team", "board_set", "board_get",
+                             "board_list"}) {
+        PC_CHECK(codingWorkflowToolAllowed(team));
+    }
+    for (const char* other : {"click", "type", "key", "see", "scroll", "run"}) {
+        PC_CHECK(!codingWorkflowToolAllowed(other));
+        PC_CHECK(registry.find(other) != nullptr);  // present, merely not advertised first
+    }
+
+    // Dispatch level: spawn reaches the runtime hook instead of a coding gate.
+    ToolResult spawn = run("spawn", {{"name", "worker1"}, {"role", "worker"}}, "拆分出的子任务");
+    PC_CHECK(spawn.ok);
+    PC_CHECK(spawn.observation.find("disabled in coding mode") == std::string::npos);
+    PC_CHECK_STR_EQ(spawnedName, "worker1");
+    PC_CHECK_STR_EQ(spawnedRole, "worker");
+    PC_CHECK(spawnedGoal.find("拆分出的子任务") != std::string::npos);
+
+    ToolResult wait = run("wait", {{"name", "worker1"}});
+    PC_CHECK(wait.ok);
+    ToolResult send = run("send", {{"to", "worker1"}}, "进度同步");
+    PC_CHECK(send.ok);
+    ToolResult inbox = run("inbox");
+    PC_CHECK(inbox.ok);
+    ToolResult boardSet = run("board_set", {{"key", "task.progress"}, {"text", "写测试"}});
+    PC_CHECK(boardSet.ok);
+    ToolResult boardGet = run("board_get", {{"key", "task.progress"}});
+    PC_CHECK(boardGet.ok);
+    PC_CHECK(boardGet.observation.find("写测试") != std::string::npos);
+    ToolResult boardList = run("board_list");
+    PC_CHECK(boardList.ok);
+    ToolResult team = run("team");
+    PC_CHECK(team.error != "coding_tool_denied");
+    PC_CHECK(team.observation.find("disabled in coding mode") == std::string::npos);
+    PC_CHECK(!team.observation.empty());
+
+    // This is the bug the refactor exists to fix: a run that may use the command line can
+    // also use the desktop. A coding run reaches click/type/key through the permission
+    // dialog instead of being told the tool does not exist.
+    for (const char* ui : {"click", "type", "key"}) {
+        ToolResult r = run(ui, {{"target", "保存"}, {"text", "x"}});
+        PC_CHECK(r.error != "coding_tool_denied");
+        PC_CHECK(r.error != "unknown_tool");
+        // dryRun=false with no vision engine means the desktop tools report unavailability;
+        // what matters is that the gate did not classify them as foreign to this mode.
+        PC_CHECK(r.observation.find("disabled in coding mode") == std::string::npos);
+    }
+    ToolResult shell = run("run", {{"cmd", "echo hi"}});
+    PC_CHECK(shell.error != "coding_tool_denied");
+    PC_CHECK(shell.observation.find("disabled in coding mode") == std::string::npos);
+    PC_CHECK(asks >= 1);  // the dialog was actually consulted for the restricted calls
+
+    // The catalogue still lists everything: the tools a guided workflow uses constantly
+    // keep their full entry, and the rest are named in one summary line so the prompt
+    // stays inside the tighter budget those modes set. Nothing is hidden.
+    const std::string catalog = registry.promptCatalog(false, true);
+    PC_CHECK(catalog.find("- spawn(") != std::string::npos);
+    PC_CHECK(catalog.find("click") != std::string::npos);
+    PC_CHECK(catalog.find("run") != std::string::npos);
+    const std::string fullCatalog = registry.promptCatalog(false, false);
+    PC_CHECK(fullCatalog.find("- click(") != std::string::npos);
+    PC_CHECK(fullCatalog.find("- run(") != std::string::npos);
+    PC_CHECK(fullCatalog.find("[命令]") != std::string::npos);
+    PC_CHECK(fullCatalog.find("[UI]") != std::string::npos);
+    // The summary line must say these tools still WORK, not that they vanished: the old
+    // wording ("其余同样可用的工具") read as "only these remain" to a model that had just
+    // been told it may not touch the screen.
+    PC_CHECK(catalog.find("仍可调用") != std::string::npos);
+}
+
+PC_TEST(agent, coding_mode_prompt_does_not_forbid_ui_tools) {
+    Config config;
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    AgentRuntime runtime(config, registry, nullptr);
+    std::string prompt;
+    runtime.setChatHook([&prompt](const std::vector<ChatMessage>& messages) -> std::string {
+        if (!messages.empty()) prompt = messages[0].text;
+        return "<done/>";
+    });
+    AgentOptions options = offlineOptions();
+    options.codingWorkspace = "C:\\paperclip\\workspace";
+    runtime.run("把 README 里的错别字改掉", options);
+
+    // The coding route narrows the default behaviour, it does not amputate the tool set.
+    PC_CHECK(prompt.find("开发 Agent") != std::string::npos);
+    PC_CHECK(prompt.find("不会禁用") != std::string::npos);
+    PC_CHECK(prompt.find("其余同样可用") != std::string::npos);
+    PC_CHECK(prompt.find("仍可调用") != std::string::npos);
+    for (const char* ui : {"click", "see", "type", "key", "run"}) {
+        PC_CHECK(prompt.find(ui) != std::string::npos);
+    }
+    // And the old absolute prohibition is gone.
+    PC_CHECK(prompt.find("只使用授权项目目录的开发工具") == std::string::npos);
 }
 
 PC_TEST(agent, prompt_workflows_and_goal_routing) {

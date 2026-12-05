@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "paperclip/agent/permissions.h"
+
 namespace pc {
 
 class VisionEngine;
@@ -23,6 +25,7 @@ class AgentBus;       // team messaging / blackboard (agent/bus.h)
 class Config;         // model routing (core/config.h)
 struct GameState;   // templates + rules for the fast local loop (game_loop.h)
 struct WindowEvidence;
+struct WindowPointerScope;
 
 struct ToolCall {
     std::string name;
@@ -41,13 +44,26 @@ struct ToolResult {
     std::string error;
     // Optional structured payload for the Studio/benchmarks.
     std::string dataJson;
+    // Local-only fingerprint of a freshly observed desktop state; never from model arguments.
+    std::string desktopObservationKey;
 };
 
 // Permission / safety policy for tool execution. The Studio exposes this in its
 // Permissions panel; the CLI fills it from config; the agent loop copies it into
 // every ToolContext.
+//
+// `mode` is the single answer to "how much may this run do" (see permissions.h).
+// The booleans below are the pre-0.6 switches, kept because config files, the
+// legacy Studio panels and the tests still speak in them: a `false` there is an
+// explicit extra restriction on top of the mode, never a licence to do more.
 struct ToolPolicy {
+    PermissionMode mode = defaultPermissionMode();
+    // Workspace the run is confined to; empty means the process working directory.
+    std::string workspace;
     std::set<std::string> denied;     // tool names blocked outright
+    // Kinds the operator approved for the rest of this run ("一直允许"). Runtime-only:
+    // never loaded from config, never persisted across sessions.
+    std::set<ToolPermission> alwaysAllow;
     bool allowUi = true;              // click / type / key / scroll / hover / replay
     bool allowShell = true;           // run (shell commands)
     bool allowFileWrite = true;       // write / edit / delete
@@ -73,15 +89,31 @@ struct ToolContext {
     // Single-use, in-process evidence; never loaded from model arguments or history.
     std::shared_ptr<const WindowEvidence> windowEvidence;
     bool scopedCoordinateClicks = false;
+    bool desktopWorkflow = false;
+    std::string codingWorkspace;
+    std::shared_ptr<const WindowPointerScope> windowPointer;
 };
+
+// Resolves the exact title once per run. The opaque scope owns the pinned identity.
+std::shared_ptr<const WindowPointerScope> pinWindowPointer(const std::string& exactTitle,
+                                                          std::string& error);
+bool windowPointerToolAllowed(const std::string& name);
+bool desktopWorkflowToolAllowed(const std::string& name);
+bool codingWorkflowToolAllowed(const std::string& name);
 
 struct ToolSpec {
     std::string name;
     std::string summary;                       // one line, shown in prompt
     std::string usage;                          // example tags
     std::vector<std::string> params;           // "target:string" etc (doc only)
+    // Machine impact of this tool. The permission gate reads it; the prompt catalogue
+    // prints it. Declared per tool so no gate has to keep a name list in sync.
+    ToolPermission permission = ToolPermission::Read;
     bool touchesUi = false;                    // serialised by the screen mutex
     bool heavy = false;                        // may block for a while
+    // A composite action that performs several UI steps: replaying it after a partial
+    // failure would duplicate side effects (a second message), so it is never retried.
+    bool noReplay = false;
     std::function<ToolResult(const ToolCall&, ToolContext&)> handler;
 };
 
@@ -95,7 +127,7 @@ public:
     ToolResult execute(const ToolCall& call, ToolContext& context) const;
 
     // Rendered catalogue for the system prompt.
-    std::string promptCatalog() const;
+    std::string promptCatalog(bool desktopOnly = false, bool codingOnly = false) const;
 
     // Remove raw XML spans of KNOWN tool tags from text (used when a malformed tag
     // cannot be parsed, so the user never sees raw tool source in the chat).
@@ -103,7 +135,9 @@ public:
 
     // Parse at most `maxCalls` calls from model output (order preserved).
     // Accepts <tag .../>, <tag ...>body</tag>, and {"tool":"x","args":{...}}.
-    static std::vector<ToolCall> parse(const std::string& modelOutput, int maxCalls = 4);
+    static std::vector<ToolCall> parse(const std::string& modelOutput, int maxCalls = 4,
+                                       const ToolRegistry* strictRegistry = nullptr,
+                                       std::string* malformedTag = nullptr);
     static bool hasDoneMarker(const std::string& modelOutput);
     static std::string argOf(const ToolCall& call, const std::string& key,
                              const std::string& fallback = "");

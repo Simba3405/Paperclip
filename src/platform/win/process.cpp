@@ -169,8 +169,10 @@ void closeHandleIfValid(HANDLE& h) {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-ProcessResult runCommand(const std::string& commandLine, int timeoutMs, int maxOutputBytes,
-                         const std::function<bool()>& shouldCancel) {
+static ProcessResult runManaged(std::vector<wchar_t> cmd, int timeoutMs, int maxOutputBytes,
+                                const std::function<bool()>& shouldCancel,
+                                const wchar_t* executable = nullptr, const wchar_t* workingDir = nullptr,
+                                wchar_t* environment = nullptr) {
     ProcessResult result;
     const double t0 = nowMs();
     if (shouldCancel && shouldCancel()) {
@@ -178,7 +180,6 @@ ProcessResult runCommand(const std::string& commandLine, int timeoutMs, int maxO
         return result;
     }
 
-    std::vector<wchar_t> cmd = mutableCommandLine(commandLine);
     if (cmd.size() <= 1) {
         result.error = "empty command line";
         return result;
@@ -230,9 +231,9 @@ ProcessResult runCommand(const std::string& commandLine, int timeoutMs, int maxO
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         return launchFailed("SetInformationJobObject", GetLastError());
     // Attach before the shell can start any descendants.
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
+    if (!CreateProcessW(executable, cmd.data(), nullptr, nullptr, TRUE,
                         CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
-                        nullptr, nullptr, &si, &pi))
+                        environment, workingDir, &si, &pi))
         return launchFailed("CreateProcess", GetLastError());
     if (!AssignProcessToJobObject(job, pi.hProcess))
         return launchFailed("AssignProcessToJobObject", GetLastError());
@@ -301,6 +302,48 @@ ProcessResult runCommand(const std::string& commandLine, int timeoutMs, int maxO
 }
 
 // ---------------------------------------------------------------------------
+ProcessResult runCommand(const std::string& commandLine, int timeoutMs, int maxOutputBytes,
+                         const std::function<bool()>& shouldCancel) {
+    return runManaged(mutableCommandLine(commandLine), timeoutMs, maxOutputBytes, shouldCancel);
+}
+
+ProcessResult runExecutable(const std::wstring& executable, const std::vector<std::wstring>& args,
+                            const std::wstring& workingDir, int timeoutMs, int maxOutputBytes,
+                            const std::function<bool()>& shouldCancel) {
+    ProcessResult failure;
+    wchar_t windows[MAX_PATH]{};
+    const UINT n = GetSystemWindowsDirectoryW(windows, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH || executable.empty() || workingDir.empty()) {
+        failure.error = "Invalid executable, working directory or SystemRoot";
+        return failure;
+    }
+    const auto quote = [](const std::wstring& value) {
+        std::wstring out(1, L'"');
+        size_t slashes = 0;
+        for (wchar_t ch : value) {
+            if (ch == L'\\') { ++slashes; continue; }
+            out.append(slashes * (ch == L'"' ? 2 : 1) + (ch == L'"'), L'\\');
+            out += ch;
+            slashes = 0;
+        }
+        out.append(slashes * 2, L'\\');
+        out += L'"';
+        return out;
+    };
+    std::wstring line = quote(executable);
+    for (const auto& arg : args) { line += L' '; line += quote(arg); }
+    if (line.size() >= 32767 || line.find(L'\0') != std::wstring::npos) {
+        failure.error = "Invalid executable argument list";
+        return failure;
+    }
+    std::vector<wchar_t> cmd(line.begin(), line.end());
+    cmd.push_back(L'\0');
+    std::wstring environment = std::wstring(L"SystemRoot=") + windows;
+    environment.push_back(L'\0');
+    return runManaged(std::move(cmd), timeoutMs, maxOutputBytes, shouldCancel,
+                      executable.c_str(), workingDir.c_str(), environment.data());
+}
+
 uint32_t launchDetached(const std::string& commandLine, const std::string& workingDir) {
     std::vector<wchar_t> cmd = mutableCommandLine(commandLine);
     if (cmd.size() <= 1) return 0;

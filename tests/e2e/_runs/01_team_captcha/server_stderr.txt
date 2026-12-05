@@ -1,3 +1,0 @@
-[mock] listening on http://127.0.0.1:65510/v1  (script=team_captcha, steps=5, fallback='DONE')
-[mock] req#01 step=1/5 has_image=true vision=true image_b64=383042 image_bytes=287265 sha=83104f8e5d85 match=ok shot=n/a img=ok status=200 reply="<describe/><vlm prompt="这个验证码要求点击什么？" region="0,0,960,540" model="vision"/>"
-[mock] req#02 step=2/5 has_image=true vision=true image_b64=383042 image_bytes=287265 sha=83104f8e5d85 match=n/a shot=n/a img=ok status=200 reply="<spawn name="recon1" role="recon" region="0,0,1920,400">读页面提示文字</spawn><wait nam"

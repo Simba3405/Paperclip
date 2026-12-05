@@ -1,7 +1,0 @@
-D:\paperclip_project\paperclip\build\bin\paperclip.exe
---dry-run
---max-steps
-8
-在“用户名”输入框里输入 hello_paperclip（dry-run）
-cwd=D:\paperclip_project\paperclip\tests\e2e\_runs\02_see_type_done
-config_strategy=swap build/bin/Public/config.txt

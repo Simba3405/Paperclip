@@ -231,6 +231,12 @@ struct StudioChat {
     std::string askAnswer;
     bool askPending = false;
     bool askDialogOpen = false;
+    // A permission request is a different question from a free-text <ask>: the
+    // front-end must answer with allow / allow-always / deny, so it travels on the
+    // structured hook with its own pending slot (same condition variable).
+    PermissionRequest permissionRequest;
+    std::string permissionAnswer;
+    bool permissionPending = false;
     void* hudHwnd = nullptr;
 };
 
@@ -269,6 +275,11 @@ void drawStudioSidebar(StudioApp& app);
 void drawStudioChatArea(StudioApp& app);
 void drawStudioChatInput(StudioApp& app);
 void drawSubAgentDialog(StudioApp& app);
+// Modal shown while a tool waits for the operator's decision ("允许一次 / 一直允许 / 拒绝").
+void drawPermissionDialog(StudioApp& app);
+// Answer a pending permission request. `answer` is "allow", "allow-always" or "deny";
+// anything else is treated as deny (fail closed).
+void studioChatSubmitPermission(const std::string& answer);
 
 // right-tab panels implemented next to the chat (app.cpp registers them)
 std::unique_ptr<StudioPanels> createVisionPanel();

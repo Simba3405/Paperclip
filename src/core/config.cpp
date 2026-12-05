@@ -382,7 +382,15 @@ bool Config::loadDefault() {
     bool okText = loadText(base + "Public/config.txt");
     if (!okText) okText = loadText("Public/config.txt");
     loadJson(base + "Public/config.json");
-    // Apply v1 options into typed sections so the old config keeps working.
+    applyTextOptions();
+    rebuildProviderModels();
+    applyEnvOverrides();
+    mergeLegacyProviders();  // config.txt-only installs still get provider rows with keys
+    return okText || !models_.empty();
+}
+
+void Config::applyTextOptions() {
+    // v1 "option <key> <value>" lines -> typed sections (the old config keeps working).
     if (options_.count("max_steps")) agent_.maxSteps = optInt("max_steps", agent_.maxSteps);
     if (options_.count("max_tokens")) agent_.maxTokens = optInt("max_tokens", 0);
     if (options_.count("max_minutes")) agent_.maxRunSeconds = optInt("max_minutes", 0) * 60;
@@ -395,10 +403,6 @@ bool Config::loadDefault() {
     if (options_.count("uia")) vision_.enableUia = optBool("uia", vision_.enableUia);
     if (options_.count("cv")) vision_.enableCv = optBool("cv", vision_.enableCv);
     if (options_.count("capture_fps")) vision_.captureFps = optDouble("capture_fps", vision_.captureFps);
-    rebuildProviderModels();
-    applyEnvOverrides();
-    mergeLegacyProviders();  // config.txt-only installs still get provider rows with keys
-    return okText || !models_.empty();
 }
 
 // ------------------------------ accessors ------------------------------
@@ -503,11 +507,26 @@ void Config::rebuildProviderModels() {
 
 void Config::setProvider(const Provider& provider) {
     if (provider.id.empty()) return;
+    // Explicitly (re)adding a provider lifts an earlier "dismissed legacy provider"
+    // mark: config.txt merging must not fight a provider the user asked for.
+    if (provider.source.empty() && isLegacyProviderSuppressed(provider.id)) {
+        std::vector<std::string> kept;
+        for (const std::string& id : dismissedLegacyProviders())
+            if (id != provider.id) kept.push_back(id);
+        std::string joined;
+        for (const std::string& id : kept) {
+            if (!joined.empty()) joined.push_back(',');
+            joined += id;
+        }
+        setOption("legacy_providers_dismissed", joined);
+    }
     providers_[provider.id] = provider;
     rebuildProviderModels();
 }
 
 bool Config::removeProvider(const std::string& id) {
+    const bool legacyDerived =
+        providers_.count(id) > 0 && providers_[id].source == "legacy";
     const bool erased = providers_.erase(id) > 0;
     if (erased) {
         for (auto it = tiers_.begin(); it != tiers_.end();) {
@@ -515,6 +534,10 @@ bool Config::removeProvider(const std::string& id) {
             else ++it;
         }
         rebuildProviderModels();
+        // config.txt still lists the text/vision row this provider was derived from,
+        // so the next load/save would merge it back and the card the user just
+        // deleted would reappear ("每次重载都多出 ds 和 kimi"). Remember the delete.
+        if (legacyDerived) suppressLegacyProvider(id);
     }
     return erased;
 }
@@ -616,6 +639,74 @@ std::string presetProviderForUrl(const std::string& baseUrl, const std::string& 
 
 }  // namespace
 
+std::vector<std::string> Config::dismissedLegacyProviders() const {
+    std::vector<std::string> out;
+    for (const std::string& raw : split(optStr("legacy_providers_dismissed"), ',')) {
+        const std::string id = trim(raw);
+        if (!id.empty()) out.push_back(id);
+    }
+    return out;
+}
+
+bool Config::isLegacyProviderSuppressed(const std::string& id) const {
+    if (id.empty()) return false;
+    for (const std::string& raw : split(optStr("legacy_providers_dismissed"), ',')) {
+        if (trim(raw) == id) return true;
+    }
+    return false;
+}
+
+void Config::suppressLegacyProvider(const std::string& id) {
+    if (id.empty() || isLegacyProviderSuppressed(id)) return;
+    std::vector<std::string> list = dismissedLegacyProviders();
+    list.push_back(id);
+    std::string joined;
+    for (const std::string& entry : list) {
+        if (!joined.empty()) joined.push_back(',');
+        joined += entry;
+    }
+    setOption("legacy_providers_dismissed", joined);
+}
+
+void Config::repairDanglingRoutes() {
+    // A save rewrites routes to "p:<provider>:<model>" (see ConfigStore::exportJson).
+    // When that provider later disappears — the user deleted it, or its config.txt row
+    // only carried a placeholder key and is no longer merged — the route would resolve
+    // to nothing and the app would report "no model configured". Point it back at the
+    // legacy config.txt alias for the same model id instead (still callable), and keep
+    // the original when no equivalent exists (a tier binding may still win).
+    for (auto it = routes_.begin(); it != routes_.end(); ++it) {
+        const std::string& value = it->second;
+        if (value.rfind("p:", 0) != 0) continue;
+        if (models_.count(value) > 0) continue;  // provider still materialised
+        const size_t second = value.find(':', 2);
+        if (second == std::string::npos) continue;
+        const std::string model = value.substr(second + 1);
+        for (auto& kv : models_) {
+            if (kv.first.rfind("p:", 0) == 0) continue;  // synthetic entry
+            if (kv.second.model != model) continue;
+            it->second = kv.first;
+            break;
+        }
+    }
+}
+
+bool Config::isPlaceholderApiKey(const std::string& key) {
+    const std::string k = trim(key);
+    if (k.empty()) return true;
+    // Examples ship "sk-填这里" / "your-key-here" / "<api-key>": CJK text or obvious
+    // placeholders must never be reported as a configured credential.
+    for (unsigned char c : k)
+        if (c >= 0x80) return true;  // non-ASCII (Chinese placeholder text)
+    const std::string lower = toLower(k);
+    for (const char* marker : {"fill", "here", "placeholder", "your-", "yourkey", "example",
+                               "change-me", "change_me", "changeme", "xxx", "todo", "api-key", "<",
+                               ">"}) {
+        if (lower.find(marker) != std::string::npos) return true;
+    }
+    return false;
+}
+
 void Config::mergeLegacyProviders(
     std::map<std::string, std::pair<std::string, std::string>>* aliasesOut) {
     // Legacy config.txt models (flat aliases, non-synthetic).
@@ -632,6 +723,20 @@ void Config::mergeLegacyProviders(
         const ModelConfig& m = pair.second;
         if (m.baseUrl.empty() && m.model.empty()) continue;
         const std::string pid = presetProviderForUrl(m.baseUrl, m.model, m.vision);
+        // The user deleted this derived provider from Settings -> API; config.txt
+        // still lists the row, so re-merging it on every load/save would resurrect
+        // the card they just removed. Skip creating it and leave the legacy row
+        // visible + routable through the v1 route fallback (deleting the provider
+        // must not also delete the model from the picker).
+        if (isLegacyProviderSuppressed(pid)) continue;
+        // Shipped example rows carry placeholder keys ("sk-填这里"). Merging them into a
+        // *new* provider makes Settings -> API grow a "DeepSeek"/"Kimi" card that can
+        // never authenticate — exactly the "每次重新加载都多出 ds 和 kimi" report. Such
+        // rows stay as legacy model entries (visible in the picker, routable through the
+        // v1 route fallback). An empty key is NOT a placeholder: local providers and rows
+        // the user has yet to fill in must still produce their card.
+        if (provider(pid) == nullptr && !m.apiKey.empty() && isPlaceholderApiKey(m.apiKey))
+            continue;
         const Provider* existing = provider(pid);
         Provider p;
         if (existing) {
@@ -656,7 +761,10 @@ void Config::mergeLegacyProviders(
                 }
         }
         if (p.baseUrl.empty() && !m.baseUrl.empty()) p.baseUrl = m.baseUrl;
-        if (p.apiKey.empty() && !m.apiKey.empty()) p.apiKey = m.apiKey;
+        // Example config.txt rows ship placeholder keys ("sk-填这里"): copying them
+        // into the provider would make Settings claim "已配置" for a key that cannot
+        // work, so only real-looking credentials are merged.
+        if (p.apiKey.empty() && !isPlaceholderApiKey(m.apiKey)) p.apiKey = m.apiKey;
         if (p.kind == "language" && m.vision) p.kind = "vision";
         p.local = p.local || providerHostOf(m.baseUrl).find("127.0.0.1") != std::string::npos ||
                   providerHostOf(m.baseUrl).find("localhost") != std::string::npos;

@@ -30,6 +30,8 @@ struct PerceiveOptions {
     bool quick = false;           // background/cheap pass (no OCR unless configured)
     RectI roi;                    // empty = full desktop
     int timeoutMs = 0;
+    const Frame* scopedFrame = nullptr; // captured window pixels, in desktop coordinates
+    void* scopedHwnd = nullptr;
 };
 
 struct ActionRecord {
@@ -135,7 +137,8 @@ public:
 
     // ---------------- interaction ----------------
     ActionResult click(const std::string& target, int count = 1, Role roleHint = Role::Unknown);
-    ActionResult clickElement(const Snapshot& snapshot, int elementId);
+    ActionResult clickElement(const Snapshot& snapshot, int elementId,
+                              const PointI* preferPoint = nullptr);
     ActionResult clickPoint(const PointI& screenPoint, int count = 1);
     ActionResult doubleClick(const std::string& target);
     ActionResult rightClick(const std::string& target);

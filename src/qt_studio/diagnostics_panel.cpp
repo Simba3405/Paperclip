@@ -20,6 +20,7 @@
 // =============================================================================
 
 #include "diagnostics_panel.h"
+#include "i18n.h"
 
 #include <algorithm>
 #include <chrono>
@@ -60,6 +61,8 @@
 #include <QVBoxLayout>
 
 #include "paperclip/vision/engine.h"
+
+namespace i18n = pc::qtstudio;
 
 namespace pc::qtstudio {
 
@@ -163,7 +166,7 @@ bool VisionMacroBackend::lockIdle(std::unique_lock<std::mutex>& lock, QString* e
     if (engineMutex_ == nullptr) return true;
     lock = std::unique_lock<std::mutex>(*engineMutex_, std::try_to_lock);
     if (!lock.owns_lock()) {
-        if (error != nullptr) *error = QStringLiteral("引擎忙，稍后重试");
+        if (error != nullptr) *error = i18n::tr("引擎忙，稍后重试", "The engine is busy. Try again shortly.");
         return false;
     }
     return true;
@@ -171,7 +174,7 @@ bool VisionMacroBackend::lockIdle(std::unique_lock<std::mutex>& lock, QString* e
 
 bool VisionMacroBackend::checkReady(QString* error) const {
     if (ready()) return true;
-    if (error != nullptr) *error = QStringLiteral("引擎未就绪");
+    if (error != nullptr) *error = i18n::tr("引擎未就绪", "Engine not ready");
     return false;
 }
 
@@ -180,11 +183,11 @@ bool VisionMacroBackend::startRecording(const pc::RecordOptions& options, QStrin
     if (!lockIdle(lock, error)) return false;
     if (!checkReady(error)) return false;
     if (engine_->recorder().recording()) {
-        if (error != nullptr) *error = QStringLiteral("已在录制中");
+        if (error != nullptr) *error = i18n::tr("已在录制中", "Already recording");
         return false;
     }
     if (!engine_->recorder().start(options)) {
-        if (error != nullptr) *error = QStringLiteral("无法开始录制（录制器拒绝启动）");
+        if (error != nullptr) *error = i18n::tr("无法开始录制（录制器拒绝启动）", "Could not start recording (the recorder refused to start)");
         return false;
     }
     return true;
@@ -217,11 +220,11 @@ bool VisionMacroBackend::loadMacro(const std::string& name, pc::Macro* macro, QS
     if (!lockIdle(lock, error)) return false;
     if (!checkReady(error)) return false;
     if (macro == nullptr) {
-        if (error != nullptr) *error = QStringLiteral("内部错误：macro 为空");
+        if (error != nullptr) *error = i18n::tr("内部错误：macro 为空", "Internal error: the macro is empty");
         return false;
     }
     if (!engine_->memory().loadMacro(name, *macro)) {
-        if (error != nullptr) *error = QStringLiteral("未找到宏: %1").arg(utf8ToQString(name));
+        if (error != nullptr) *error = i18n::tr("未找到宏: %1", "Macro not found: %1").arg(utf8ToQString(name));
         return false;
     }
     return true;
@@ -232,7 +235,7 @@ bool VisionMacroBackend::saveMacro(const pc::Macro& macro, QString* error) {
     if (!lockIdle(lock, error)) return false;
     if (!checkReady(error)) return false;
     if (macro.name.empty()) {
-        if (error != nullptr) *error = QStringLiteral("录制为空，未保存");
+        if (error != nullptr) *error = i18n::tr("录制为空，未保存", "The recording was empty, so nothing was saved");
         return false;
     }
     engine_->memory().saveMacro(macro);
@@ -328,7 +331,7 @@ struct RecorderPanel::Impl {
     bool hasReplayResult = false;
     pc::ReplayResult replayResult;
     bool replayArmed = false;
-    QString status = QStringLiteral("未连接本地引擎");
+    QString status = i18n::tr("未连接本地引擎", "Not connected to the local engine");
 
     // Host callbacks.
     std::function<bool(const QString&, const QString&)> confirmHook;
@@ -359,16 +362,16 @@ void RecorderPanel::Impl::build(RecorderPanel* panel) {
     root->setSpacing(8);
 
     // ---- recording group --------------------------------------------------
-    auto* recordGroup = new QGroupBox(QStringLiteral("宏录制"), q);
+    auto* recordGroup = new QGroupBox(i18n::tr("宏录制", "Macro recording"), q);
     auto* recordLayout = new QVBoxLayout(recordGroup);
 
     auto* nameRow = new QHBoxLayout();
-    nameRow->addWidget(new QLabel(QStringLiteral("宏名称"), recordGroup));
+    nameRow->addWidget(new QLabel(i18n::tr("宏名称", "Macro name"), recordGroup));
     nameEdit = new QLineEdit(QStringLiteral("macro1"), recordGroup);
     nameEdit->setMaximumWidth(220);
     nameRow->addWidget(nameEdit);
     nameRow->addSpacing(12);
-    nameRow->addWidget(new QLabel(QStringLiteral("采样频率"), recordGroup));
+    nameRow->addWidget(new QLabel(i18n::tr("采样频率", "Sample rate"), recordGroup));
     sampleHzSpin = new QSpinBox(recordGroup);
     sampleHzSpin->setRange(1, 240);
     sampleHzSpin->setValue(recordOptions.sampleHz);
@@ -378,11 +381,11 @@ void RecorderPanel::Impl::build(RecorderPanel* panel) {
     recordLayout->addLayout(nameRow);
 
     auto* captureRow = new QHBoxLayout();
-    captureKeysBox = new QCheckBox(QStringLiteral("记录键盘"), recordGroup);
+    captureKeysBox = new QCheckBox(i18n::tr("记录键盘", "Capture keyboard"), recordGroup);
     captureKeysBox->setChecked(recordOptions.captureKeys);
-    captureMouseBox = new QCheckBox(QStringLiteral("记录鼠标"), recordGroup);
+    captureMouseBox = new QCheckBox(i18n::tr("记录鼠标", "Capture mouse"), recordGroup);
     captureMouseBox->setChecked(recordOptions.captureMouse);
-    captureTextBox = new QCheckBox(QStringLiteral("记录文本输入"), recordGroup);
+    captureTextBox = new QCheckBox(i18n::tr("记录文本输入", "Capture text input"), recordGroup);
     captureTextBox->setChecked(recordOptions.captureText);
     captureRow->addWidget(captureKeysBox);
     captureRow->addWidget(captureMouseBox);
@@ -391,9 +394,9 @@ void RecorderPanel::Impl::build(RecorderPanel* panel) {
     recordLayout->addLayout(captureRow);
 
     auto* recordButtons = new QHBoxLayout();
-    startRecordBtn = new QPushButton(QStringLiteral("开始录制"), recordGroup);
-    stopRecordBtn = new QPushButton(QStringLiteral("停止并保存"), recordGroup);
-    recordInfoLabel = new QLabel(QStringLiteral("事件: 0"), recordGroup);
+    startRecordBtn = new QPushButton(i18n::tr("开始录制", "Start recording"), recordGroup);
+    stopRecordBtn = new QPushButton(i18n::tr("停止并保存", "Stop & save"), recordGroup);
+    recordInfoLabel = new QLabel(i18n::tr("事件: 0", "Events: 0"), recordGroup);
     recordButtons->addWidget(startRecordBtn);
     recordButtons->addWidget(stopRecordBtn);
     recordButtons->addStretch(1);
@@ -402,7 +405,7 @@ void RecorderPanel::Impl::build(RecorderPanel* panel) {
     root->addWidget(recordGroup);
 
     // ---- saved macros group ----------------------------------------------
-    auto* macroGroup = new QGroupBox(QStringLiteral("已保存宏"), q);
+    auto* macroGroup = new QGroupBox(i18n::tr("已保存宏", "Saved macros"), q);
     auto* macroLayout = new QVBoxLayout(macroGroup);
     auto* listRow = new QHBoxLayout();
     macroList = new QListWidget(macroGroup);
@@ -410,23 +413,23 @@ void RecorderPanel::Impl::build(RecorderPanel* panel) {
     macroList->setSelectionMode(QAbstractItemView::SingleSelection);
     listRow->addWidget(macroList, 1);
     auto* listButtons = new QVBoxLayout();
-    refreshBtn = new QPushButton(QStringLiteral("刷新"), macroGroup);
-    deleteBtn = new QPushButton(QStringLiteral("删除选中"), macroGroup);
+    refreshBtn = new QPushButton(i18n::tr("刷新", "Refresh"), macroGroup);
+    deleteBtn = new QPushButton(i18n::tr("删除选中", "Delete selected"), macroGroup);
     listButtons->addWidget(refreshBtn);
     listButtons->addWidget(deleteBtn);
     listButtons->addStretch(1);
     listRow->addLayout(listButtons);
     macroLayout->addLayout(listRow);
-    detailLabel = new QLabel(QStringLiteral("宏: （未选择）"), macroGroup);
+    detailLabel = new QLabel(i18n::tr("宏: （未选择）", "Macro: (none selected)"), macroGroup);
     detailLabel->setWordWrap(true);
     macroLayout->addWidget(detailLabel);
     root->addWidget(macroGroup);
 
     // ---- replay group -----------------------------------------------------
-    auto* replayGroup = new QGroupBox(QStringLiteral("宏回放（会注入真实输入）"), q);
+    auto* replayGroup = new QGroupBox(i18n::tr("宏回放（会注入真实输入）", "Macro playback (injects real input)"), q);
     auto* replayLayout = new QVBoxLayout(replayGroup);
     auto* optionRow = new QHBoxLayout();
-    optionRow->addWidget(new QLabel(QStringLiteral("倍速"), replayGroup));
+    optionRow->addWidget(new QLabel(i18n::tr("倍速", "Speed"), replayGroup));
     speedSpin = new QDoubleSpinBox(replayGroup);
     speedSpin->setRange(0.25, 4.0);
     speedSpin->setSingleStep(0.25);
@@ -434,34 +437,34 @@ void RecorderPanel::Impl::build(RecorderPanel* panel) {
     speedSpin->setValue(replayOptions.speed);
     optionRow->addWidget(speedSpin);
     optionRow->addSpacing(10);
-    verifyCheckpointsBox = new QCheckBox(QStringLiteral("验证检查点"), replayGroup);
+    verifyCheckpointsBox = new QCheckBox(i18n::tr("验证检查点", "Verify checkpoints"), replayGroup);
     verifyCheckpointsBox->setChecked(replayOptions.verifyCheckpoints);
-    stopOnUserInputBox = new QCheckBox(QStringLiteral("用户输入即停止"), replayGroup);
+    stopOnUserInputBox = new QCheckBox(i18n::tr("用户输入即停止", "Stop on user input"), replayGroup);
     stopOnUserInputBox->setChecked(replayOptions.stopOnUserInput);
     optionRow->addWidget(verifyCheckpointsBox);
     optionRow->addWidget(stopOnUserInputBox);
     optionRow->addStretch(1);
     replayLayout->addLayout(optionRow);
 
-    confirmReplayBox = new QCheckBox(QStringLiteral("我确认回放会注入真实输入"), replayGroup);
+    confirmReplayBox = new QCheckBox(i18n::tr("我确认回放会注入真实输入", "I understand playback injects real input"), replayGroup);
     confirmReplayBox->setStyleSheet(
         QStringLiteral("QCheckBox { color: #b35c00; font-weight: bold; }"));
     replayLayout->addWidget(confirmReplayBox);
 
     auto* replayButtons = new QHBoxLayout();
-    replayBtn = new QPushButton(QStringLiteral("回放选中宏"), replayGroup);
-    abortBtn = new QPushButton(QStringLiteral("中止回放"), replayGroup);
+    replayBtn = new QPushButton(i18n::tr("回放选中宏", "Replay selected macro"), replayGroup);
+    abortBtn = new QPushButton(i18n::tr("中止回放", "Abort playback"), replayGroup);
     replayButtons->addWidget(replayBtn);
     replayButtons->addWidget(abortBtn);
     replayButtons->addStretch(1);
     replayLayout->addLayout(replayButtons);
 
-    resultLabel = new QLabel(QStringLiteral("回放结果: —"), replayGroup);
+    resultLabel = new QLabel(i18n::tr("回放结果: —", "Playback result: —"), replayGroup);
     resultLabel->setWordWrap(true);
     replayLayout->addWidget(resultLabel);
     root->addWidget(replayGroup, 1);
 
-    statusLabel = new QLabel(QStringLiteral("未连接本地引擎"), q);
+    statusLabel = new QLabel(i18n::tr("未连接本地引擎", "Not connected to the local engine"), q);
     statusLabel->setWordWrap(true);
     root->addWidget(statusLabel);
 
@@ -525,8 +528,8 @@ void RecorderPanel::Impl::updateControls() {
     if (replayBtn != nullptr) {
         replayBtn->setEnabled(ready && hasSelection && !rec && !busy && replayArmed);
         replayBtn->setToolTip(
-            replayArmed ? QStringLiteral("回放会注入真实输入")
-                        : QStringLiteral("请先勾选“我确认回放会注入真实输入”"));
+            replayArmed ? i18n::tr("回放会注入真实输入", "Playback injects real input")
+                        : i18n::tr("请先勾选“我确认回放会注入真实输入”", "Tick “I understand playback injects real input” first"));
     }
     if (abortBtn != nullptr) abortBtn->setEnabled(busy);
     if (nameEdit != nullptr) nameEdit->setEnabled(ready && !rec);
@@ -565,10 +568,10 @@ void RecorderPanel::Impl::refreshMacroList(bool announce) {
         hasSelection = false;
         selectedName.clear();
         selectedMacro = pc::Macro{};
-        detailLabel->setText(QStringLiteral("宏: （未选择）"));
+        detailLabel->setText(i18n::tr("宏: （未选择）", "Macro: (none selected)"));
     }
     if (announce) {
-        setStatus(QStringLiteral("已刷新宏列表（%1 个）").arg(static_cast<int>(macros.size())));
+        setStatus(i18n::tr("已刷新宏列表（%1 个）", "Macro list refreshed (%1 macros)").arg(static_cast<int>(macros.size())));
     }
     updateControls();
 }
@@ -578,19 +581,19 @@ void RecorderPanel::Impl::loadDetail(const std::string& name) {
     QString error;
     pc::Macro macro;
     if (!backend->loadMacro(name, &macro, &error)) {
-        setStatus(error.isEmpty() ? QStringLiteral("加载宏失败") : error);
+        setStatus(error.isEmpty() ? i18n::tr("加载宏失败", "Could not load macros") : error);
         return;
     }
     selectedMacro = macro;
     selectedName = utf8ToQString(macro.name.empty() ? name : macro.name);
     hasSelection = true;
-    QString detail = QStringLiteral("宏: %1    时长 %2 ms    事件 %3    检查点 %4")
+    QString detail = i18n::tr("宏: %1    时长 %2 ms    事件 %3    检查点 %4", "Macro: %1\nDuration %2 ms\nEvents %3\nCheckpoints %4")
                          .arg(selectedName)
                          .arg(macro.durationMs, 0, 'f', 1)
                          .arg(static_cast<int>(macro.events.size()))
                          .arg(static_cast<int>(macro.checkpoints.size()));
     if (!macro.appContext.empty()) {
-        detail += QStringLiteral("\n上下文: %1").arg(utf8ToQString(macro.appContext));
+        detail += i18n::tr("\n上下文: %1", "\nContext: %1").arg(utf8ToQString(macro.appContext));
     }
     detailLabel->setText(detail);
     updateControls();
@@ -598,11 +601,11 @@ void RecorderPanel::Impl::loadDetail(const std::string& name) {
 
 bool RecorderPanel::Impl::ensureBackend(QString* error) const {
     if (backend == nullptr) {
-        if (error != nullptr) *error = QStringLiteral("引擎未就绪");
+        if (error != nullptr) *error = i18n::tr("引擎未就绪", "Engine not ready");
         return false;
     }
     if (!backend->ready()) {
-        if (error != nullptr) *error = QStringLiteral("引擎未就绪");
+        if (error != nullptr) *error = i18n::tr("引擎未就绪", "Engine not ready");
         return false;
     }
     return true;
@@ -615,11 +618,11 @@ void RecorderPanel::Impl::onStartRecord() {
         return;
     }
     if (backend->recording()) {
-        setStatus(QStringLiteral("已在录制中"));
+        setStatus(i18n::tr("已在录制中", "Already recording"));
         return;
     }
     if (replayRunning) {
-        setStatus(QStringLiteral("回放进行中，请先中止回放"));
+        setStatus(i18n::tr("回放进行中，请先中止回放", "Playback is running. Abort it first."));
         return;
     }
     QString name = nameEdit->text().trimmed();
@@ -631,23 +634,23 @@ void RecorderPanel::Impl::onStartRecord() {
     recordOptions.captureText = captureTextBox->isChecked();
 
     if (!backend->startRecording(recordOptions, &error)) {
-        setStatus(error.isEmpty() ? QStringLiteral("无法开始录制") : error);
+        setStatus(error.isEmpty() ? i18n::tr("无法开始录制", "Could not start recording") : error);
         return;
     }
-    setStatus(QStringLiteral("录制中…（%1 Hz）").arg(recordOptions.sampleHz));
+    setStatus(i18n::tr("录制中…（%1 Hz）", "Recording… (%1 Hz)").arg(recordOptions.sampleHz));
     if (recordingCb) recordingCb(true);
     updateControls();
 }
 
 void RecorderPanel::Impl::onStopRecord() {
     if (backend == nullptr) {
-        setStatus(QStringLiteral("引擎未就绪"));
+        setStatus(i18n::tr("引擎未就绪", "Engine not ready"));
         return;
     }
     const pc::Macro macro = backend->stopRecording();
     if (recordingCb) recordingCb(false);
     if (macro.name.empty()) {
-        setStatus(QStringLiteral("录制为空，未保存"));
+        setStatus(i18n::tr("录制为空，未保存", "The recording was empty, so nothing was saved"));
         updateControls();
         return;
     }
@@ -658,12 +661,12 @@ void RecorderPanel::Impl::onStopRecord() {
 
     QString error;
     if (!backend->saveMacro(saved, &error)) {
-        setStatus(error.isEmpty() ? QStringLiteral("保存宏失败") : error);
+        setStatus(error.isEmpty() ? i18n::tr("保存宏失败", "Could not save the macro") : error);
         updateControls();
         return;
     }
     refreshMacroList(false);
-    setStatus(QStringLiteral("宏已保存: %1").arg(utf8ToQString(saved.name)));
+    setStatus(i18n::tr("宏已保存: %1", "Macro saved: %1").arg(utf8ToQString(saved.name)));
     updateControls();
 }
 
@@ -673,7 +676,7 @@ void RecorderPanel::Impl::onDelete() {
     if (backend == nullptr) return;
     const int row = macroList->currentRow();
     if (row < 0 || row >= static_cast<int>(macros.size())) {
-        setStatus(QStringLiteral("请先选择一个宏"));
+        setStatus(i18n::tr("请先选择一个宏", "Select a macro first"));
         return;
     }
     q->deleteMacro(utf8ToQString(macros[static_cast<size_t>(row)]));
@@ -690,11 +693,11 @@ void RecorderPanel::Impl::tick() {
             replayRunning = false;
             updateControls();
             const pc::ReplayResult result = replayResult;
-            resultLabel->setText(QStringLiteral("回放结果: %1").arg(formatReplayResult(result)));
+            resultLabel->setText(i18n::tr("回放结果: %1", "Playback result: %1").arg(formatReplayResult(result)));
             QString text = result.completed
-                               ? QStringLiteral("回放完成")
-                               : (result.abortedByUser ? QStringLiteral("回放已中止")
-                                                       : QStringLiteral("回放失败"));
+                               ? i18n::tr("回放完成", "Playback finished")
+                               : (result.abortedByUser ? i18n::tr("回放已中止", "Playback aborted")
+                                                       : i18n::tr("回放失败", "Playback failed"));
             if (!result.failureReason.empty()) {
                 text += QStringLiteral("（%1）").arg(utf8ToQString(result.failureReason));
             }
@@ -705,9 +708,9 @@ void RecorderPanel::Impl::tick() {
     if (backend == nullptr) return;
     if (backend->recording()) {
         recordInfoLabel->setText(
-            QStringLiteral("录制中，事件: %1").arg(backend->recordedEventCount()));
+            i18n::tr("录制中，事件: %1", "Recording, events: %1").arg(backend->recordedEventCount()));
     } else {
-        recordInfoLabel->setText(QStringLiteral("事件: 0"));
+        recordInfoLabel->setText(i18n::tr("事件: 0", "Events: 0"));
     }
 }
 
@@ -749,13 +752,13 @@ void RecorderPanel::setBackend(std::unique_ptr<MacroBackend> backend) {
         const QSignalBlocker blocker(impl_->macroList);
         impl_->macroList->clear();
     }
-    impl_->detailLabel->setText(QStringLiteral("宏: （未选择）"));
+    impl_->detailLabel->setText(i18n::tr("宏: （未选择）", "Macro: (none selected)"));
     if (impl_->backend == nullptr) {
-        impl_->setStatus(QStringLiteral("未连接本地引擎"));
+        impl_->setStatus(i18n::tr("未连接本地引擎", "Not connected to the local engine"));
     } else if (wasEngine) {
-        impl_->setStatus(QStringLiteral("已连接本地引擎"));
+        impl_->setStatus(i18n::tr("已连接本地引擎", "Connected to the local engine"));
     } else {
-        impl_->setStatus(QStringLiteral("已注入宏后端"));
+        impl_->setStatus(i18n::tr("已注入宏后端", "Macro backend attached"));
     }
     impl_->updateControls();
     if (impl_->backend != nullptr && impl_->backend->ready()) {
@@ -783,45 +786,45 @@ bool RecorderPanel::stopRecording() {
     const bool wasRecording = impl_->backend != nullptr && impl_->backend->recording();
     if (!wasRecording) {
         if (impl_->backend == nullptr) {
-            impl_->setStatus(QStringLiteral("引擎未就绪"));
+            impl_->setStatus(i18n::tr("引擎未就绪", "Engine not ready"));
         } else {
-            impl_->setStatus(QStringLiteral("当前未在录制"));
+            impl_->setStatus(i18n::tr("当前未在录制", "Not recording"));
         }
         return false;
     }
     impl_->onStopRecord();
-    return impl_->status.startsWith(QStringLiteral("宏已保存"));
+    return impl_->status.startsWith(i18n::tr("宏已保存", "Macro saved"));
 }
 
 void RecorderPanel::refreshMacros() { impl_->onRefresh(); }
 
 bool RecorderPanel::deleteMacro(const QString& name) {
     if (impl_->backend == nullptr) {
-        impl_->setStatus(QStringLiteral("引擎未就绪"));
+        impl_->setStatus(i18n::tr("引擎未就绪", "Engine not ready"));
         return false;
     }
     const QString wanted = name.trimmed();
     if (wanted.isEmpty()) return false;
     QString error;
     if (!impl_->backend->deleteMacro(qStringToUtf8(wanted), &error)) {
-        impl_->setStatus(error.isEmpty() ? QStringLiteral("删除宏失败") : error);
+        impl_->setStatus(error.isEmpty() ? i18n::tr("删除宏失败", "Could not delete the macro") : error);
         return false;
     }
     if (impl_->selectedName == wanted) {
         impl_->selectedMacro = pc::Macro{};
         impl_->hasSelection = false;
         impl_->selectedName.clear();
-        impl_->detailLabel->setText(QStringLiteral("宏: （未选择）"));
+        impl_->detailLabel->setText(i18n::tr("宏: （未选择）", "Macro: (none selected)"));
     }
     impl_->refreshMacroList(false);
-    impl_->setStatus(QStringLiteral("已删除宏: %1").arg(wanted));
+    impl_->setStatus(i18n::tr("已删除宏: %1", "Macro deleted: %1").arg(wanted));
     impl_->updateControls();
     return true;
 }
 
 bool RecorderPanel::selectMacro(const QString& name) {
     if (impl_->backend == nullptr) {
-        impl_->setStatus(QStringLiteral("引擎未就绪"));
+        impl_->setStatus(i18n::tr("引擎未就绪", "Engine not ready"));
         return false;
     }
     const QString wanted = name.trimmed();
@@ -835,7 +838,7 @@ bool RecorderPanel::selectMacro(const QString& name) {
             return impl_->hasSelection && impl_->selectedName == wanted;
         }
     }
-    impl_->setStatus(QStringLiteral("未找到宏: %1").arg(wanted));
+    impl_->setStatus(i18n::tr("未找到宏: %1", "Macro not found: %1").arg(wanted));
     return false;
 }
 
@@ -877,7 +880,7 @@ bool RecorderPanel::replayConfirmedByHost(const QString& macroName,
 
 bool RecorderPanel::startReplay() {
     if (impl_->replayRunning) {
-        impl_->setStatus(QStringLiteral("回放进行中"));
+        impl_->setStatus(i18n::tr("回放进行中", "Playback in progress"));
         return false;
     }
     QString error;
@@ -886,28 +889,28 @@ bool RecorderPanel::startReplay() {
         return false;
     }
     if (impl_->backend->recording()) {
-        impl_->setStatus(QStringLiteral("请先停止录制"));
+        impl_->setStatus(i18n::tr("请先停止录制", "Stop recording first"));
         return false;
     }
     if (!impl_->hasSelection) {
-        impl_->setStatus(QStringLiteral("请先选择一个宏"));
+        impl_->setStatus(i18n::tr("请先选择一个宏", "Select a macro first"));
         return false;
     }
     if (!impl_->replayArmed) {
         impl_->setStatus(
-            QStringLiteral("回放会注入真实输入，请先勾选“我确认回放会注入真实输入”"));
+            i18n::tr("回放会注入真实输入，请先勾选“我确认回放会注入真实输入”", "Playback injects real input. Tick “I understand playback injects real input” first."));
         return false;
     }
 
     const QString macroName = impl_->selectedName;
     const QString summary =
-        QStringLiteral("宏 %1，时长 %2 ms，事件 %3；将以 %4x 倍速回放并注入真实输入。")
+        i18n::tr("宏 %1，时长 %2 ms，事件 %3；将以 %4x 倍速回放并注入真实输入。", "Macro %1 · %2 ms · %3 events. It will replay at %4x speed and inject real input.")
             .arg(macroName)
             .arg(impl_->selectedMacro.durationMs, 0, 'f', 1)
             .arg(static_cast<int>(impl_->selectedMacro.events.size()))
             .arg(impl_->replayOptions.speed, 0, 'f', 2);
     if (!replayConfirmedByHost(macroName, summary)) {
-        impl_->setStatus(QStringLiteral("回放已取消（未确认）"));
+        impl_->setStatus(i18n::tr("回放已取消（未确认）", "Playback cancelled (not confirmed)"));
         return false;
     }
 
@@ -918,8 +921,8 @@ bool RecorderPanel::startReplay() {
     impl_->abort.store(false);
     impl_->replayFinished.store(false);
     impl_->replayRunning = true;
-    impl_->resultLabel->setText(QStringLiteral("回放结果: 回放中…"));
-    impl_->setStatus(QStringLiteral("回放中… 宏 %1，倍速 %2x")
+    impl_->resultLabel->setText(i18n::tr("回放结果: 回放中…", "Playback result: replaying…"));
+    impl_->setStatus(i18n::tr("回放中… 宏 %1，倍速 %2x", "Replaying… macro %1 at %2x speed")
                          .arg(macroName)
                          .arg(impl_->replayOptions.speed, 0, 'f', 2));
 
@@ -944,7 +947,7 @@ bool RecorderPanel::startReplay() {
 void RecorderPanel::abortReplay() {
     if (!impl_->replayRunning) return;
     impl_->abort.store(true);
-    impl_->setStatus(QStringLiteral("正在中止回放…"));
+    impl_->setStatus(i18n::tr("正在中止回放…", "Aborting playback…"));
 }
 
 bool RecorderPanel::replayRunning() const { return impl_->replayRunning; }
@@ -1029,7 +1032,7 @@ bool VisionBenchmarkBackend::ready() const {
 
 bool VisionBenchmarkBackend::captureOnce(double* captureMs, QString* error) {
     if (!ready()) {
-        if (error != nullptr) *error = QStringLiteral("引擎未就绪");
+        if (error != nullptr) *error = i18n::tr("引擎未就绪", "Engine not ready");
         return false;
     }
     std::unique_lock<std::mutex> lock;
@@ -1044,8 +1047,8 @@ bool VisionBenchmarkBackend::captureOnce(double* captureMs, QString* error) {
         if (error != nullptr) {
             const std::string lastError = engine_->capture().lastError();
             *error = lastError.empty()
-                         ? QStringLiteral("抓屏失败")
-                         : QStringLiteral("抓屏失败: %1").arg(utf8ToQString(lastError));
+                         ? i18n::tr("抓屏失败", "Screen capture failed")
+                         : i18n::tr("抓屏失败: %1", "Screen capture failed: %1").arg(utf8ToQString(lastError));
         }
         return false;
     }
@@ -1054,7 +1057,7 @@ bool VisionBenchmarkBackend::captureOnce(double* captureMs, QString* error) {
 
 bool VisionBenchmarkBackend::perceiveOnce(BenchmarkSample* sample, QString* error) {
     if (!ready()) {
-        if (error != nullptr) *error = QStringLiteral("引擎未就绪");
+        if (error != nullptr) *error = i18n::tr("引擎未就绪", "Engine not ready");
         return false;
     }
     std::unique_lock<std::mutex> lock;
@@ -1131,7 +1134,7 @@ struct BenchmarkPanel::Impl {
     QString outputBuffer;
     QStringList rawLines;
     QString subprocessError;
-    QString status = QStringLiteral("未连接本地引擎");
+    QString status = i18n::tr("未连接本地引擎", "Not connected to the local engine");
 
     std::function<void(const QString&)> statusCb;
     std::function<void(const QString&)> benchFinishedCb;
@@ -1157,17 +1160,17 @@ void BenchmarkPanel::Impl::build(BenchmarkPanel* panel) {
     root->setSpacing(8);
 
     // ---- local engine benchmark ------------------------------------------
-    auto* localGroup = new QGroupBox(QStringLiteral("本地引擎基准"), q);
+    auto* localGroup = new QGroupBox(i18n::tr("本地引擎基准", "Local engine benchmark"), q);
     auto* localLayout = new QVBoxLayout(localGroup);
 
     auto* framesRow = new QHBoxLayout();
-    framesRow->addWidget(new QLabel(QStringLiteral("抓屏帧数"), localGroup));
+    framesRow->addWidget(new QLabel(i18n::tr("抓屏帧数", "Capture frames"), localGroup));
     captureFramesSpin = new QSpinBox(localGroup);
     captureFramesSpin->setRange(5, 600);
     captureFramesSpin->setValue(60);
     framesRow->addWidget(captureFramesSpin);
     framesRow->addSpacing(12);
-    framesRow->addWidget(new QLabel(QStringLiteral("感知帧数"), localGroup));
+    framesRow->addWidget(new QLabel(i18n::tr("感知帧数", "Perception frames"), localGroup));
     perceiveFramesSpin = new QSpinBox(localGroup);
     perceiveFramesSpin->setRange(1, 200);
     perceiveFramesSpin->setValue(10);
@@ -1176,9 +1179,9 @@ void BenchmarkPanel::Impl::build(BenchmarkPanel* panel) {
     localLayout->addLayout(framesRow);
 
     auto* localButtons = new QHBoxLayout();
-    runCaptureBtn = new QPushButton(QStringLiteral("运行抓屏基准"), localGroup);
-    runPerceiveBtn = new QPushButton(QStringLiteral("运行感知基准"), localGroup);
-    abortBtn = new QPushButton(QStringLiteral("中止"), localGroup);
+    runCaptureBtn = new QPushButton(i18n::tr("运行抓屏基准", "Run capture benchmark"), localGroup);
+    runPerceiveBtn = new QPushButton(i18n::tr("运行感知基准", "Run perception benchmark"), localGroup);
+    abortBtn = new QPushButton(i18n::tr("中止", "Abort"), localGroup);
     localButtons->addWidget(runCaptureBtn);
     localButtons->addWidget(runPerceiveBtn);
     localButtons->addWidget(abortBtn);
@@ -1192,7 +1195,7 @@ void BenchmarkPanel::Impl::build(BenchmarkPanel* panel) {
 
     table = new QTableWidget(localGroup);
     table->setColumnCount(6);
-    table->setHorizontalHeaderLabels(QStringList({QStringLiteral("指标"),
+    table->setHorizontalHeaderLabels(QStringList({i18n::tr("指标", "Metric"),
                                                   QStringLiteral("avg"),
                                                   QStringLiteral("p50"),
                                                   QStringLiteral("p95"),
@@ -1222,32 +1225,32 @@ void BenchmarkPanel::Impl::build(BenchmarkPanel* panel) {
 
     // ---- subprocess acceptance benchmark ---------------------------------
     auto* subprocessGroup =
-        new QGroupBox(QStringLiteral("验收基准（子进程，显式参数，不会自行驱动应用）"), q);
+        new QGroupBox(i18n::tr("验收基准（子进程，显式参数，不会自行驱动应用）", "Acceptance benchmark (child process with explicit arguments — it never drives the app itself)"), q);
     auto* subprocessLayout = new QVBoxLayout(subprocessGroup);
 
     auto* exeRow = new QHBoxLayout();
-    exeRow->addWidget(new QLabel(QStringLiteral("可执行文件"), subprocessGroup));
+    exeRow->addWidget(new QLabel(i18n::tr("可执行文件", "Executable"), subprocessGroup));
     exeEdit = new QLineEdit(subprocessGroup);
-    exeEdit->setPlaceholderText(QStringLiteral("paperclip_benchmark.exe 的完整路径"));
+    exeEdit->setPlaceholderText(i18n::tr("paperclip_benchmark.exe 的完整路径", "Full path to paperclip_benchmark.exe"));
     exeRow->addWidget(exeEdit, 1);
     subprocessLayout->addLayout(exeRow);
 
     auto* argsRow = new QHBoxLayout();
-    argsRow->addWidget(new QLabel(QStringLiteral("参数"), subprocessGroup));
+    argsRow->addWidget(new QLabel(i18n::tr("参数", "Arguments"), subprocessGroup));
     argsEdit = new QLineEdit(subprocessGroup);
-    argsEdit->setPlaceholderText(QStringLiteral("留空 = --frames 3；例：--frames 5 --no-ocr"));
+    argsEdit->setPlaceholderText(i18n::tr("留空 = --frames 3；例：--frames 5 --no-ocr", "Leave empty for --frames 3; for example --frames 5 --no-ocr"));
     argsRow->addWidget(argsEdit, 1);
     subprocessLayout->addLayout(argsRow);
 
     auto* subprocessButtons = new QHBoxLayout();
-    runSubprocessBtn = new QPushButton(QStringLiteral("运行验收基准"), subprocessGroup);
-    stopSubprocessBtn = new QPushButton(QStringLiteral("停止"), subprocessGroup);
+    runSubprocessBtn = new QPushButton(i18n::tr("运行验收基准", "Run acceptance benchmark"), subprocessGroup);
+    stopSubprocessBtn = new QPushButton(i18n::tr("停止", "Stop"), subprocessGroup);
     subprocessButtons->addWidget(runSubprocessBtn);
     subprocessButtons->addWidget(stopSubprocessBtn);
     subprocessButtons->addStretch(1);
     subprocessLayout->addLayout(subprocessButtons);
 
-    subprocessSummaryLabel = new QLabel(QStringLiteral("尚未运行"), subprocessGroup);
+    subprocessSummaryLabel = new QLabel(i18n::tr("尚未运行", "Not run yet"), subprocessGroup);
     subprocessSummaryLabel->setWordWrap(true);
     subprocessLayout->addWidget(subprocessSummaryLabel);
 
@@ -1258,7 +1261,7 @@ void BenchmarkPanel::Impl::build(BenchmarkPanel* panel) {
     subprocessLayout->addWidget(subprocessLog);
     root->addWidget(subprocessGroup, 1);
 
-    statusLabel = new QLabel(QStringLiteral("未连接本地引擎"), q);
+    statusLabel = new QLabel(i18n::tr("未连接本地引擎", "Not connected to the local engine"), q);
     statusLabel->setWordWrap(true);
     root->addWidget(statusLabel);
 
@@ -1325,7 +1328,7 @@ void BenchmarkPanel::Impl::applyStatsToTable() {
 
 void BenchmarkPanel::Impl::startBench(const QString& newMode, int samples, bool perceive) {
     if (backend == nullptr || !backend->ready()) {
-        setStatus(QStringLiteral("引擎未就绪"));
+        setStatus(i18n::tr("引擎未就绪", "Engine not ready"));
         return;
     }
     if (running) return;
@@ -1347,8 +1350,8 @@ void BenchmarkPanel::Impl::startBench(const QString& newMode, int samples, bool 
     updateControls();
     updateProgress();
     applyStatsToTable();
-    setStatus(QStringLiteral("正在运行%1基准（%2 次采样）…")
-                  .arg(perceive ? QStringLiteral("感知") : QStringLiteral("抓屏"))
+    setStatus(i18n::tr("正在运行%1基准（%2 次采样）…", "Running the %1 benchmark (%2 samples)…")
+                  .arg(perceive ? i18n::tr("感知", "perception") : i18n::tr("抓屏", "capture"))
                   .arg(samples));
 
     if (worker.joinable()) worker.join();
@@ -1399,10 +1402,10 @@ void BenchmarkPanel::Impl::finishBench() {
     updateProgress();
     applyStatsToTable();
     if (!hasResult) {
-        setStatus(QStringLiteral("基准未产生数据：%1")
-                      .arg(benchError.isEmpty() ? QStringLiteral("没有采样") : benchError));
+        setStatus(i18n::tr("基准未产生数据：%1", "The benchmark produced no data: %1")
+                      .arg(benchError.isEmpty() ? i18n::tr("没有采样", "no samples collected") : benchError));
     } else {
-        QString text = QStringLiteral("%1 基准完成：%2 次采样").arg(mode).arg(sampleCount);
+        QString text = i18n::tr("%1 基准完成：%2 次采样", "%1 benchmark finished: %2 samples").arg(mode).arg(sampleCount);
         if (!benchError.isEmpty()) text += QStringLiteral("（%1）").arg(benchError);
         setStatus(text);
     }
@@ -1514,9 +1517,9 @@ void BenchmarkPanel::setBackend(std::unique_ptr<BenchmarkBackend> backend) {
     }
     impl_->backend = std::move(backend);
     if (impl_->backend == nullptr) {
-        impl_->setStatus(QStringLiteral("未连接本地引擎"));
+        impl_->setStatus(i18n::tr("未连接本地引擎", "Not connected to the local engine"));
     } else {
-        impl_->setStatus(QStringLiteral("已连接基准后端"));
+        impl_->setStatus(i18n::tr("已连接基准后端", "Benchmark backend connected"));
     }
     impl_->updateControls();
 }
@@ -1554,7 +1557,7 @@ bool BenchmarkPanel::runPerceiveBench(int frames) {
 void BenchmarkPanel::abortBench() {
     if (!impl_->running) return;
     impl_->abort.store(true);
-    impl_->setStatus(QStringLiteral("正在中止基准…"));
+    impl_->setStatus(i18n::tr("正在中止基准…", "Aborting the benchmark…"));
 }
 
 bool BenchmarkPanel::benchRunning() const { return impl_->running; }
@@ -1607,7 +1610,7 @@ QString BenchmarkPanel::lastResultJsonText() const {
 
 bool BenchmarkPanel::saveLastResultJson(const QString& path, QString* error) {
     if (!impl_->hasResult) {
-        if (error != nullptr) *error = QStringLiteral("没有可保存的基准结果");
+        if (error != nullptr) *error = i18n::tr("没有可保存的基准结果", "There is no benchmark result to save");
         return false;
     }
     const QString target = path.trimmed().isEmpty() ? defaultJsonPath() : path;
@@ -1668,12 +1671,12 @@ bool BenchmarkPanel::startSubprocessBench() {
     const QString executable = benchmarkExecutable();
     if (executable.isEmpty()) {
         impl_->subprocessError =
-            QStringLiteral("找不到 paperclip_benchmark.exe：请先设置基准测试可执行文件");
+            i18n::tr("找不到 paperclip_benchmark.exe：请先设置基准测试可执行文件", "paperclip_benchmark.exe was not found. Set the benchmark executable first.");
         impl_->setStatus(impl_->subprocessError);
         return false;
     }
     if (!QFileInfo(executable).isFile()) {
-        impl_->subprocessError = QStringLiteral("可执行文件不存在: %1").arg(executable);
+        impl_->subprocessError = i18n::tr("可执行文件不存在: %1", "Executable not found: %1").arg(executable);
         impl_->setStatus(impl_->subprocessError);
         return false;
     }
@@ -1702,10 +1705,10 @@ bool BenchmarkPanel::startSubprocessBench() {
                      [this](QProcess::ProcessError processError) {
                          if (processError != QProcess::FailedToStart) return;
                          if (impl_->process != nullptr) {
-                             impl_->subprocessError = QStringLiteral("进程启动失败: %1")
+                             impl_->subprocessError = i18n::tr("进程启动失败: %1", "Could not start the process: %1")
                                                           .arg(impl_->process->errorString());
                          } else {
-                             impl_->subprocessError = QStringLiteral("进程启动失败");
+                             impl_->subprocessError = i18n::tr("进程启动失败", "Could not start the process");
                          }
                          impl_->processRunning = false;
                          impl_->setStatus(impl_->subprocessError);
@@ -1724,12 +1727,12 @@ bool BenchmarkPanel::startSubprocessBench() {
             const bool crashed = impl_->processCrashed;
             if (!impl_->summary.isEmpty()) {
                 impl_->subprocessSummaryLabel->setText(impl_->summary);
-                impl_->setStatus(QStringLiteral("验收基准结束：%1").arg(impl_->summary));
+                impl_->setStatus(i18n::tr("验收基准结束：%1", "Acceptance benchmark finished: %1").arg(impl_->summary));
             } else {
                 impl_->subprocessSummaryLabel->setText(
-                    QStringLiteral("退出码 %1").arg(exitCode));
-                impl_->setStatus(crashed ? QStringLiteral("验收基准进程崩溃")
-                                         : QStringLiteral("验收基准结束（exit %1）")
+                    i18n::tr("退出码 %1", "Exit code %1").arg(exitCode));
+                impl_->setStatus(crashed ? i18n::tr("验收基准进程崩溃", "The acceptance benchmark process crashed")
+                                         : i18n::tr("验收基准结束（exit %1）", "Acceptance benchmark finished (exit %1)")
                                                .arg(exitCode));
             }
             impl_->updateControls();
@@ -1740,16 +1743,16 @@ bool BenchmarkPanel::startSubprocessBench() {
 
     impl_->processRunning = true;
     impl_->updateControls();
-    impl_->setStatus(QStringLiteral("正在启动验收基准…"));
+    impl_->setStatus(i18n::tr("正在启动验收基准…", "Starting the acceptance benchmark…"));
     process->start();
     if (!process->waitForStarted(5000)) {
         impl_->processRunning = false;
-        impl_->subprocessError = QStringLiteral("无法启动进程: %1").arg(process->errorString());
+        impl_->subprocessError = i18n::tr("无法启动进程: %1", "Could not launch the process: %1").arg(process->errorString());
         impl_->setStatus(impl_->subprocessError);
         impl_->updateControls();
         return false;
     }
-    impl_->setStatus(QStringLiteral("验收基准运行中（%1 %2）")
+    impl_->setStatus(i18n::tr("验收基准运行中（%1 %2）", "Acceptance benchmark running (%1 %2)")
                          .arg(QFileInfo(executable).fileName())
                          .arg(arguments.join(QLatin1Char(' '))));
     return true;
@@ -1760,7 +1763,7 @@ void BenchmarkPanel::stopSubprocessBench() {
     impl_->process->kill();
     impl_->process->waitForFinished(3000);
     impl_->processRunning = false;
-    impl_->setStatus(QStringLiteral("已停止验收基准进程"));
+    impl_->setStatus(i18n::tr("已停止验收基准进程", "Stopped the acceptance benchmark process"));
     impl_->updateControls();
 }
 
@@ -1831,8 +1834,8 @@ DiagnosticsPanel::DiagnosticsPanel(QWidget* parent)
     impl_->tabs = new QTabWidget(this);
     impl_->recorder = new RecorderPanel(impl_->tabs);
     impl_->benchmark = new BenchmarkPanel(impl_->tabs);
-    impl_->tabs->addTab(impl_->recorder, QStringLiteral("录制器"));
-    impl_->tabs->addTab(impl_->benchmark, QStringLiteral("基准测试"));
+    impl_->tabs->addTab(impl_->recorder, i18n::tr("录制器", "Recorder"));
+    impl_->tabs->addTab(impl_->benchmark, i18n::tr("基准测试", "Benchmarks"));
     layout->addWidget(impl_->tabs);
 }
 

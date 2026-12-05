@@ -9,6 +9,7 @@
 //     literal "<id>.json" file is ever read, written or deleted.
 //   * Writes are atomic through QSaveFile and never touch unrelated keys.
 #include "qt_studio/session_panel.h"
+#include "qt_studio/i18n.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -31,6 +32,10 @@
 
 #include <algorithm>
 
+// Short, unambiguous alias for the localisation helper. Never call the inherited
+// QObject::tr() here: these widgets are not part of a QTranslator setup.
+namespace i18n = pc::qtstudio;
+
 namespace pc::qtstudio {
 namespace {
 
@@ -49,11 +54,11 @@ QString normalizedDirectory(const QString& directory) {
 
 bool ensureDirectory(const QString& directory, QString* error) {
     if (directory.isEmpty()) {
-        setError(error, QStringLiteral("会话目录未设置"));
+        setError(error, i18n::tr("会话目录未设置", "Session folder is not set"));
         return false;
     }
     if (!QDir().mkpath(directory)) {
-        setError(error, QStringLiteral("无法创建会话目录: %1").arg(directory));
+        setError(error, i18n::tr("无法创建会话目录: %1", "Could not create the session folder: %1").arg(directory));
         return false;
     }
     return true;
@@ -62,11 +67,11 @@ bool ensureDirectory(const QString& directory, QString* error) {
 bool readJsonFile(const QString& path, QJsonObject* out, QString* error) {
     QFile file(path);
     if (!file.exists()) {
-        setError(error, QStringLiteral("会话文件不存在: %1").arg(path));
+        setError(error, i18n::tr("会话文件不存在: %1", "Session file not found: %1").arg(path));
         return false;
     }
     if (!file.open(QIODevice::ReadOnly)) {
-        setError(error, QStringLiteral("无法读取会话文件: %1 (%2)")
+        setError(error, i18n::tr("无法读取会话文件: %1 (%2)", "Could not read the session file: %1 (%2)")
                             .arg(path, file.errorString()));
         return false;
     }
@@ -74,12 +79,12 @@ bool readJsonFile(const QString& path, QJsonObject* out, QString* error) {
     QJsonParseError parseError{};
     const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
     if (parseError.error != QJsonParseError::NoError) {
-        setError(error, QStringLiteral("会话 JSON 解析失败: %1 (%2)")
+        setError(error, i18n::tr("会话 JSON 解析失败: %1 (%2)", "Could not parse the session JSON: %1 (%2)")
                             .arg(path, parseError.errorString()));
         return false;
     }
     if (!document.isObject()) {
-        setError(error, QStringLiteral("会话 JSON 不是对象: %1").arg(path));
+        setError(error, i18n::tr("会话 JSON 不是对象: %1", "Session JSON is not an object: %1").arg(path));
         return false;
     }
     *out = document.object();
@@ -89,20 +94,20 @@ bool readJsonFile(const QString& path, QJsonObject* out, QString* error) {
 bool writeJsonFile(const QString& path, const QJsonObject& document, QString* error) {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        setError(error, QStringLiteral("无法写入会话文件: %1 (%2)")
+        setError(error, i18n::tr("无法写入会话文件: %1 (%2)", "Could not write the session file: %1 (%2)")
                             .arg(path, file.errorString()));
         return false;
     }
     QByteArray bytes = QJsonDocument(document).toJson(QJsonDocument::Indented);
     if (!bytes.endsWith('\n')) bytes.append('\n');
     if (file.write(bytes) != bytes.size()) {
-        setError(error, QStringLiteral("写入会话文件失败: %1 (%2)")
+        setError(error, i18n::tr("写入会话文件失败: %1 (%2)", "Failed to write the session file: %1 (%2)")
                             .arg(path, file.errorString()));
         file.cancelWriting();
         return false;
     }
     if (!file.commit()) {
-        setError(error, QStringLiteral("提交会话文件失败: %1 (%2)")
+        setError(error, i18n::tr("提交会话文件失败: %1 (%2)", "Failed to commit the session file: %1 (%2)")
                             .arg(path, file.errorString()));
         return false;
     }
@@ -111,7 +116,10 @@ bool writeJsonFile(const QString& path, const QJsonObject& document, QString* er
 
 QString deriveTitle(const QJsonObject& document) {
     QString title = document.value(QStringLiteral("title")).toString().trimmed();
-    if (title.isEmpty() || title == QStringLiteral("未命名会话")) {
+    // A placeholder title saved under either language still means "no title", so a
+    // session created in Chinese stays readable after switching to English.
+    if (title.isEmpty() || title == i18n::tr("未命名会话", "Untitled session") ||
+        title == QStringLiteral("未命名会话") || title == QStringLiteral("Untitled session")) {
         const QJsonArray messages = document.value(QStringLiteral("messages")).toArray();
         for (const QJsonValue& value : messages) {
             if (!value.isObject()) continue;
@@ -128,7 +136,7 @@ QString deriveTitle(const QJsonObject& document) {
             }
         }
     }
-    if (title.isEmpty()) title = QStringLiteral("未命名会话");
+    if (title.isEmpty()) title = i18n::tr("未命名会话", "Untitled session");
     return title;
 }
 
@@ -189,12 +197,12 @@ QVector<SessionInfo> SessionStore::list(QString* error) const {
     if (error) error->clear();
     QVector<SessionInfo> sessions;
     if (m_directory.isEmpty()) {
-        setError(error, QStringLiteral("会话目录未设置"));
+        setError(error, i18n::tr("会话目录未设置", "Session folder is not set"));
         return sessions;
     }
     const QDir directory(m_directory);
     if (!directory.exists()) {
-        setError(error, QStringLiteral("会话目录不存在: %1").arg(m_directory));
+        setError(error, i18n::tr("会话目录不存在: %1", "Session folder does not exist: %1").arg(m_directory));
         return sessions;
     }
     QString firstError;
@@ -241,7 +249,7 @@ QJsonObject SessionStore::load(const QString& id, QString* error) const {
     if (error) error->clear();
     const QString path = pathFor(id);
     if (path.isEmpty()) {
-        setError(error, QStringLiteral("会话 id 无效或目录未设置: %1").arg(id));
+        setError(error, i18n::tr("会话 id 无效或目录未设置: %1", "Invalid session id, or no session folder set: %1").arg(id));
         return QJsonObject();
     }
     QJsonObject document;
@@ -254,7 +262,7 @@ bool SessionStore::save(const QString& id, const QJsonObject& document,
     if (error) error->clear();
     const QString path = pathFor(id);
     if (path.isEmpty()) {
-        setError(error, QStringLiteral("会话 id 无效或目录未设置: %1").arg(id));
+        setError(error, i18n::tr("会话 id 无效或目录未设置: %1", "Invalid session id, or no session folder set: %1").arg(id));
         return false;
     }
     if (!ensureDirectory(m_directory, error)) return false;
@@ -275,7 +283,7 @@ QString SessionStore::create(const QString& title, QString* error) {
         id.clear();
     }
     if (id.isEmpty()) {
-        setError(error, QStringLiteral("无法生成唯一会话 id"));
+        setError(error, i18n::tr("无法生成唯一会话 id", "Could not generate a unique session id"));
         return QString();
     }
 
@@ -288,7 +296,7 @@ QString SessionStore::create(const QString& title, QString* error) {
     QJsonObject document;
     document.insert(QStringLiteral("id"), id);
     document.insert(QStringLiteral("title"),
-                    title.trimmed().isEmpty() ? QStringLiteral("新会话")
+                    title.trimmed().isEmpty() ? i18n::tr("新会话", "New session")
                                               : title.trimmed());
     document.insert(QStringLiteral("createdMs"),
                     static_cast<double>(QDateTime::currentMSecsSinceEpoch()));
@@ -305,7 +313,7 @@ bool SessionStore::rename(const QString& id, const QString& title, QString* erro
     if (document.isEmpty()) return false;
     const QString trimmed = title.trimmed();
     document.insert(QStringLiteral("title"),
-                    trimmed.isEmpty() ? QStringLiteral("未命名会话") : trimmed);
+                    trimmed.isEmpty() ? i18n::tr("未命名会话", "Untitled session") : trimmed);
     return save(id, document, error);
 }
 
@@ -313,15 +321,15 @@ bool SessionStore::remove(const QString& id, QString* error) {
     if (error) error->clear();
     const QString path = pathFor(id);
     if (path.isEmpty()) {
-        setError(error, QStringLiteral("会话 id 无效或目录未设置: %1").arg(id));
+        setError(error, i18n::tr("会话 id 无效或目录未设置: %1", "Invalid session id, or no session folder set: %1").arg(id));
         return false;
     }
     if (!QFileInfo::exists(path)) {
-        setError(error, QStringLiteral("会话不存在: %1").arg(path));
+        setError(error, i18n::tr("会话不存在: %1", "Session not found: %1").arg(path));
         return false;
     }
     if (!QFile::remove(path)) {
-        setError(error, QStringLiteral("无法删除会话: %1").arg(path));
+        setError(error, i18n::tr("无法删除会话: %1", "Could not delete the session: %1").arg(path));
         return false;
     }
     return true;
@@ -345,7 +353,7 @@ void SessionPanel::buildUi() {
 
     auto* header = new QHBoxLayout();
     header->setSpacing(4);
-    m_headerLabel = new QLabel(QStringLiteral("会话"), this);
+    m_headerLabel = new QLabel(i18n::tr("会话", "Sessions"), this);
     QFont headerFont = m_headerLabel->font();
     headerFont.setBold(true);
     headerFont.setPointSizeF(headerFont.pointSizeF() + 0.5);
@@ -353,22 +361,24 @@ void SessionPanel::buildUi() {
     header->addWidget(m_headerLabel);
     header->addStretch(1);
 
-    auto makeButton = [this, header](const QString& text) {
+    auto* actions = new QHBoxLayout();
+    actions->setSpacing(4);
+    auto makeButton = [this](QHBoxLayout* row, const QString& text) {
         auto* button = new QPushButton(text, this);
-        button->setFixedHeight(24);
         button->setCursor(Qt::PointingHandCursor);
-        header->addWidget(button);
+        row->addWidget(button);
         return button;
     };
-    m_newButton = makeButton(QStringLiteral("新建"));
-    m_openButton = makeButton(QStringLiteral("打开"));
-    m_renameButton = makeButton(QStringLiteral("重命名"));
-    m_deleteButton = makeButton(QStringLiteral("删除"));
-    m_refreshButton = makeButton(QStringLiteral("刷新"));
+    m_newButton = makeButton(header, i18n::tr("新建", "New"));
+    m_openButton = makeButton(header, i18n::tr("打开", "Open"));
+    m_renameButton = makeButton(actions, i18n::tr("重命名", "Rename"));
+    m_deleteButton = makeButton(actions, i18n::tr("删除", "Delete"));
+    m_refreshButton = makeButton(actions, i18n::tr("刷新", "Refresh"));
     layout->addLayout(header);
+    layout->addLayout(actions);
 
     m_filterEdit = new QLineEdit(this);
-    m_filterEdit->setPlaceholderText(QStringLiteral("过滤会话标题"));
+    m_filterEdit->setPlaceholderText(i18n::tr("过滤会话标题", "Filter sessions by title"));
     m_filterEdit->setClearButtonEnabled(true);
     layout->addWidget(m_filterEdit);
 
@@ -417,8 +427,8 @@ void SessionPanel::refreshList() {
 
     if (m_store.directory().isEmpty()) {
         m_emptyLabel->setText(
-            QStringLiteral("未设置会话目录。此组件默认只读且不会访问真实会话；"
-                           "由宿主调用 setSessionsDirectory() 指定目录后即可使用。"));
+            i18n::tr("未设置会话目录。此组件默认只读且不会访问真实会话；"
+                           "由宿主调用 setSessionsDirectory() 指定目录后即可使用。", "No session folder is set. This panel is read-only and never opens your real sessions; the host enables it by calling setSessionsDirectory()."));
         m_emptyLabel->setVisible(true);
         m_list->setVisible(false);
         m_refreshButton->setEnabled(false);
@@ -436,12 +446,12 @@ void SessionPanel::refreshList() {
         auto* item = new QListWidgetItem(m_list);
         item->setData(Qt::UserRole, info.id);
         item->setSizeHint(QSize(0, kRowHeight));
-        QString tooltip = QStringLiteral("%1\n%2\n%3 条消息 · %4 tokens")
+        QString tooltip = i18n::tr("%1\n%2\n%3 条消息 · %4 tokens", "%1\n%2\n%3 messages · %4 tokens")
                               .arg(info.title, info.filePath)
                               .arg(info.messageCount)
                               .arg(info.tokens);
         if (info.createdMs > 0) {
-            tooltip += QStringLiteral("\n创建于 %1")
+            tooltip += i18n::tr("\n创建于 %1", "\nCreated %1")
                            .arg(QDateTime::fromMSecsSinceEpoch(info.createdMs)
                                     .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
         }
@@ -467,8 +477,8 @@ void SessionPanel::refreshList() {
 
     if (m_sessions.isEmpty()) {
         m_emptyLabel->setText(error.isEmpty()
-                                  ? QStringLiteral("还没有会话，点击「新建」开始。")
-                                  : QStringLiteral("没有可读取的会话：%1").arg(error));
+                                  ? i18n::tr("还没有会话，点击「新建」开始。", "No sessions yet. Choose New to get started.")
+                                  : i18n::tr("没有可读取的会话：%1", "Could not load any sessions: %1").arg(error));
         m_emptyLabel->setVisible(true);
     } else {
         m_emptyLabel->setVisible(false);
@@ -479,17 +489,19 @@ void SessionPanel::refreshList() {
 
 QString SessionPanel::subtitleFor(const SessionInfo& info) const {
     QString state;
+    bool saved = false;
     if (!m_runningSessionId.isEmpty() && info.id == m_runningSessionId) {
-        state = QStringLiteral("运行中");
+        state = i18n::tr("运行中", "Running");
     } else if (!m_currentSessionId.isEmpty() && info.id == m_currentSessionId) {
-        state = QStringLiteral("当前会话");
+        state = i18n::tr("当前会话", "Current session");
     } else {
-        state = QStringLiteral("已保存");
+        state = i18n::tr("已保存", "Saved");
+        saved = true;
     }
     QString subtitle = state;
     if (!info.hasMessages) {
-        subtitle = (state == QStringLiteral("已保存") ? QStringLiteral("空会话")
-                                                      : state + QStringLiteral(" · 空会话"));
+        subtitle = saved ? i18n::tr("空会话", "Empty session")
+                         : state + i18n::tr(" · 空会话", " · Empty session");
     }
     subtitle += QStringLiteral(" · %1 tokens").arg(info.tokens);
     return subtitle;
@@ -521,7 +533,7 @@ void SessionPanel::onFilterChanged() {
     }
     if (!m_store.directory().isEmpty() && !m_sessions.isEmpty()) {
         if (visible == 0) {
-            m_emptyLabel->setText(QStringLiteral("没有匹配的会话。"));
+            m_emptyLabel->setText(i18n::tr("没有匹配的会话。", "No sessions match your filter."));
             m_emptyLabel->setVisible(true);
         } else {
             m_emptyLabel->setVisible(false);
@@ -592,10 +604,10 @@ void SessionPanel::notifyChanged() {
 void SessionPanel::createSession() {
     if (m_store.directory().isEmpty()) return;
     QString error;
-    const QString id = m_store.create(QStringLiteral("新会话"), &error);
+    const QString id = m_store.create(i18n::tr("新会话", "New session"), &error);
     if (id.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("新建会话失败"),
-                             error.isEmpty() ? QStringLiteral("未知错误") : error);
+        QMessageBox::warning(this, i18n::tr("新建会话失败", "Could not create the session"),
+                             error.isEmpty() ? i18n::tr("未知错误", "Unknown error") : error);
         return;
     }
     reload();
@@ -615,14 +627,14 @@ void SessionPanel::renameSelected() {
     }
     bool ok = false;
     const QString title =
-        QInputDialog::getText(this, QStringLiteral("重命名会话"),
-                              QStringLiteral("会话标题："), QLineEdit::Normal,
+        QInputDialog::getText(this, i18n::tr("重命名会话", "Rename session"),
+                              i18n::tr("会话标题：", "Session title:"), QLineEdit::Normal,
                               currentTitle, &ok)
             .trimmed();
     if (!ok || title.isEmpty() || title == currentTitle) return;
     QString error;
     if (!m_store.rename(id, title, &error)) {
-        QMessageBox::warning(this, QStringLiteral("重命名失败"), error);
+        QMessageBox::warning(this, i18n::tr("重命名失败", "Rename failed"), error);
         return;
     }
     reload();  // selection/current ids are preserved; no transcript reload needed.
@@ -633,8 +645,8 @@ void SessionPanel::deleteSelected() {
     const QString id = selectedSessionId();
     if (id.isEmpty()) return;
     if (!m_runningSessionId.isEmpty() && id == m_runningSessionId) {
-        QMessageBox::information(this, QStringLiteral("无法删除"),
-                                 QStringLiteral("运行中的会话不能删除。"));
+        QMessageBox::information(this, i18n::tr("无法删除", "Cannot delete"),
+                                 i18n::tr("运行中的会话不能删除。", "A running session cannot be deleted."));
         return;
     }
     QString title;
@@ -645,13 +657,13 @@ void SessionPanel::deleteSelected() {
         }
     }
     const auto answer = QMessageBox::question(
-        this, QStringLiteral("删除会话"),
-        QStringLiteral("确定删除会话「%1」？\n此操作不可撤销。").arg(title),
+        this, i18n::tr("删除会话", "Delete session"),
+        i18n::tr("确定删除会话「%1」？\n此操作不可撤销。", "Delete session \"%1\"?\nThis action cannot be undone.").arg(title),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (answer != QMessageBox::Yes) return;
     QString error;
     if (!m_store.remove(id, &error)) {
-        QMessageBox::warning(this, QStringLiteral("删除失败"), error);
+        QMessageBox::warning(this, i18n::tr("删除失败", "Delete failed"), error);
         return;
     }
     if (m_currentSessionId == id) m_currentSessionId.clear();

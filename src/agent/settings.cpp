@@ -94,9 +94,17 @@ bool ConfigStore::load(bool applyEnvironmentOverrides) {
         PC_LOGI("settings", "ConfigStore: %s not found, using config.txt only", js.c_str());
     }
     if (!jsonLoaded && fileExists(js)) lastError_ = "config.json exists but could not be parsed";
+    // v1 "option ..." lines in config.txt must reach the typed sections here too;
+    // otherwise every option (max_steps, max_minutes, shot_width, cv/uia/ocr) is
+    // silently ignored when the app loads through ConfigStore.
+    fresh.applyTextOptions();
     // Merge config.txt legacy text/vision rows into providers (keys/baseUrl/models),
     // so settings -> API shows "已配置" for keys that were only in config.txt.
     fresh.mergeLegacyProviders();
+    // Routes saved by an older build point at "p:<provider>:<model>"; a provider that
+    // is gone (deleted by the user, or never merged because its config.txt key is a
+    // placeholder) must not leave the route dangling.
+    fresh.repairDanglingRoutes();
     if (applyEnvironmentOverrides) fresh.applyEnvOverrides();
     config_ = fresh;
 

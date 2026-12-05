@@ -28,6 +28,12 @@ ProcessResult runCommand(const std::string& commandLine, int timeoutMs = 30000,
                          int maxOutputBytes = 64 * 1024,
                          const std::function<bool()>& shouldCancel = {});
 
+// Run a preselected executable directly, with a fixed working directory and no
+// inherited environment other than SystemRoot. This is not a sandbox.
+ProcessResult runExecutable(const std::wstring& executable, const std::vector<std::wstring>& args,
+                            const std::wstring& workingDir, int timeoutMs, int maxOutputBytes,
+                            const std::function<bool()>& shouldCancel = {});
+
 // Launch a detached process (returns pid or 0).
 uint32_t launchDetached(const std::string& commandLine, const std::string& workingDir = "");
 
