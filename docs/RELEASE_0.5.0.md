@@ -93,9 +93,17 @@ option permission_mode auto       # read-only | workspace | full | auto
   深色标题栏断言）。
 - 「开发任务 / 命令行开发模式」**不禁用** UI 与命令行工具：`click`/`type`/`key`/`see`/`run` 仍在工具清单里，
   只是默认不主动用、按权限档询问。之前提示词写成「只使用授权项目目录的开发工具」，读起来像禁用，已改写。
-- 交付物：`Paperclip-0.5.0-Setup.exe` 24,394,035 B（sha256 `15BD9989…34E8BAF`）；便携包
-  `paperclip-0.5.0-20261204-portable.zip` 36,613,201 B（sha256 `796E87ED…8726FBC`），解压后 `自检.cmd`
-  exit 0。安装包管线 `INSTALLER_PIPELINE_OK`，五步 8.4s / 27.8s / 5.8s / 91.3s / 2.6s。
+- 交付物：
+  - 便携目录 `dist\Paperclip-v0.5.0`（70 个文件，约 284 MB），整个文件夹拷走即可运行。
+  - 便携包 `dist\Paperclip-v0.5.0-portable.zip`（约 87 MB）。
+  - 安装包 `dist\Paperclip-v0.5.0-Setup.exe`（约 77 MB），Inno Setup 6 编译。
+    `/VERYSILENT /DIR=<dir>` 安装后 `paperclip.exe --version` 输出 `Paperclip 0.5.0`、
+    `paperclip_qt_studio.exe --smoke` exit 0；卸载后安装目录与开始菜单项均已移除，
+    只保留程序运行时自己创建的 `UserData\`（会话历史与记忆库，卸载不清用户数据）。
+  - 三个产物的 SHA-256 与字节数见 `dist\SHA256SUMS.txt`（该文件在包外，不会因
+    文档内容变化而反复变动）。
+  - 包内 `Public\config.txt` 的 key 全部为 `sk-REPLACE_ME`；`UserData` 只保留空目录
+    （早期构建曾把开发机的 `paperclip.db` 带进包内，已修）。
 - 安装向导恢复「选择目标位置」页（`DisableDirPage=no`），可以装到别的盘/目录；静默安装仍装到默认位置，
   换目录用 `/DIR="..."`。
 - 老 ImGui Studio（`src/studio/`）已被废弃，本版不再维护它的界面；它保留的只有权限审批弹窗。
