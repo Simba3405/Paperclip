@@ -314,14 +314,31 @@ option cli_first 0                 # turn off the "CLI-first" policy
 ## Portable runtime (across machines)
 
 Copy the whole folder to **any Windows 10/11 x64** machine and it runs, **with no need to install MinGW or a build environment**:
-the MinGW runtime (`libwinpthread` / `libstdc++` / `libgcc_s`) is **statically linked into the exe**,
-and the only non-system DLL shipped in the package is **`libcurl-x64.dll`**.
+The package ships 8 DLLs in three groups (`objdump -p` over all 22 PEs, measured):
+
+- `libcurl-x64.dll` — **the only third-party DLL our C++ binaries need**; `paperclip.exe`,
+  `paperclip_doctor.exe` and `paperclip_qt_studio.exe` all import it.
+- `Qt6Core/Gui/Widgets/Network.dll` — needed only by the Qt Studio frontend; imported by
+  `paperclip_qt_studio.exe` and the Qt plugins.
+- `libgcc_s_seh-1.dll` / `libstdc++-6.dll` / `libwinpthread-1.dll` — **dragged in by Qt's own
+  prebuilt binaries** (Qt is built with MinGW), not by our exes.
+
+Our own exes (probes included) link the MinGW runtime **statically**: `objdump -p paperclip.exe`
+imports no `libwinpthread-1.dll` / `libstdc++-6.dll` / `libgcc_s_*.dll`. The other names objdump
+reports — `UxTheme.dll` / `d3d9.dll` / `SHCORE.dll` / `Normaliz.dll` — all live in
+`C:\Windows\System32`, i.e. they ship with Win10/11 and are never bundled. This is enforced:
+`scripts\check_deps.ps1` and the dependency scan in `package.ps1` fail the build if one of our
+own exes starts importing the MinGW runtime.
+
+**The folder cannot be split**: copying only the exe leaves the Qt Studio frontend unable to open
+a window (missing `Qt6*.dll` or `platforms\qwindows.dll`). For the plain command line,
+`paperclip.exe` + `libcurl-x64.dll` is enough.
 
 ### Packaging
 
 ```powershell
 .\scripts\build.ps1                 # build (with the statically linked MinGW runtime)
-.\scripts\package.ps1 -Zip          # produce dist\Paperclip-v2\ + dist\Paperclip-v2-<yyyyMMdd-HHmm>.zip
+.\scripts\package.ps1 -Zip          # produce dist\Paperclip-v0.5.0\ + dist\Paperclip-v0.5.0-<yyyyMMdd-HHmm>.zip
 ```
 
 `package.ps1` will: recursively scan the imports of every exe/dll with `objdump` and automatically collect "non-system32 DLLs" into the package (the whitelist is only
@@ -331,23 +348,33 @@ and local routing blocks are kept and validated); ship `scripts\local_model.ps1`
 generate run instructions and 3 bat launchers.
 
 - **Out-of-the-box package (models included, zero download for the user)**: `.\scripts\package.ps1 -BundleModels -SkipProbes` produces
-  `dist\Paperclip-v2-full\` (about **3.2GB**): additionally bundling `local_ai\bin\` (llama.cpp runtime, objdump dependency check)
+  `dist\Paperclip-v0.5.0-full\` (about **3.2GB**): additionally bundling `local_ai\bin\` (llama.cpp runtime, objdump dependency check)
   + `local_ai\models\` (Qwen2.5-VL-3B Q4 1840MB + mmproj f16 1276MB), with a HYBRID routing config (vision/recon→local-vl).
   `run_cli.bat` / `run_studio.bat` automatically run `-Action start -Mode hybrid` when 8081 is not up. By default only the folder is produced (zip is slow and low-value,
   only an explicit `-Zip` packages it).
 
 ```
-dist\Paperclip-v2\
-  paperclip.exe  paperclip_studio.exe  paperclip_inspect.exe  paperclip_doctor.exe  paperclip_uitarget.exe
-  probe_*.exe                  # optional probes (-SkipProbes removes them, halving the package)
-  libcurl-x64.dll              # the only non-system DLL in the package
+dist\Paperclip-v0.5.0\        # -SkipProbes build: 92 files / 284MB
+  paperclip.exe  paperclip_inspect.exe  paperclip_doctor.exe  paperclip_uitarget.exe
+  paperclip_qt_studio.exe      # Qt 6 visual workbench (the default frontend)
+  probe_*.exe                  # optional probes (shipped by default, 584MB; -SkipProbes leaves 92 files / 284MB)
+  libcurl-x64.dll              # the only third-party DLL our own exes need
+  Qt6Core.dll  Qt6Gui.dll  Qt6Widgets.dll  Qt6Network.dll
+  libgcc_s_seh-1.dll  libstdc++-6.dll  libwinpthread-1.dll
+                               # the 7 DLLs above and the 6 plugin dirs below are deployed by windeployqt (Qt is not statically linked)
+  platforms\  styles\  imageformats\  tls\  generic\  networkinformation\
   Public\config.txt            # sanitized template: replace sk-REPLACE_ME with your own key (local model blocks use no-key, so they work offline)
   Public\broker\ocr_worker.ps1 # OCR fallback worker (optional path)
   scripts\local_model.ps1      # local model manager (full offline mode: setup/start/stop/status/chat/bench/config)
-  docs\LOCAL_MODEL.md          # local model document (tiers/mirrors/tuning/common errors); also includes VISION_GUIDE.md, LOCAL_VLM_PROMPTS.md
+  docs\                        # 27 Markdown files (local model / vision / plugins / measured acceptance)
+  assets\branding\             # logo (installer wizard, about page)
+  plugins\                     # devtools / download / vscode, 22 files
   UserData\                    # runtime data (logs/memory/screenshots), empty on first run
-  README-运行说明.txt
-  run_cli.bat  run_studio.bat  run_doctor.bat
+  README.md  README.en.md      # full documentation (Simplified Chinese / English)
+  README-运行说明.txt  README-EN.txt # ready-to-use runtime notes (Chinese / English)
+  LICENSE  THIRD_PARTY_NOTICES.md  CONTRIBUTING.md
+  .package_ready               # packaging manifest: file count and byte total, to check a copy is complete
+  run_cli.bat  run_studio.bat  run_doctor.bat  download_models.bat
 ```
 
 ### Usage
@@ -361,8 +388,8 @@ dist\Paperclip-v2\
 
 | Category | Contents |
 |---|---|
-| Bundled DLL | `libcurl-x64.dll` (HTTP, the only non-system DLL, 3.4MB) |
-| MinGW runtime | **statically linked** (objdump has verified there is no `libwinpthread-1.dll`/`libstdc++-6.dll`/`libgcc_s_*.dll`) |
+| Bundled DLLs (8 total) | `libcurl-x64.dll` (HTTP, 3.4MB) + `Qt6Core`/`Qt6Gui`/`Qt6Widgets`/`Qt6Network.dll` for the Qt frontend + `libgcc_s_seh-1`/`libstdc++-6`/`libwinpthread-1.dll` dragged in by Qt |
+| MinGW runtime | **statically linked** into our own exes (objdump has verified there is no `libwinpthread-1.dll`/`libstdc++-6.dll`/`libgcc_s_*.dll`); the three shipped files are for the Qt DLLs only |
 | System DLLs (shipped with Win10/11) | `d3d11` / `dxgi` / `d3dcompiler_47` (capture + Studio), `uiautomationcore` (UIA), `ksuser`/`winmm` (audio), `bcrypt`/`crypt32` (TLS), `runtimeobject`/`windowsapp` (WinRT, optional) |
 | System requirements | Windows 10/11 x64; Win10 recommended for DXGI; OCR needs Win10 1809+ |
 
@@ -383,14 +410,14 @@ exit code `0` = no FAIL (WARN is allowed, e.g. "key not filled in"), `1` = there
 | `paperclip_doctor.exe` (dist / clean PATH) | **PASS=23 WARN=3 FAIL=0**, exit 0 (WARN: template key, optional WinRT DLLs) |
 | `paperclip_studio.exe --frames 60` (dist / clean PATH) | **exit 0** (exits automatically after 60 frames) |
 | selftest again after unzipping the zip | **68 checks, 0 failed**, exit 0 |
-| Package size | 25 files / 399MB (zip 121MB; `-SkipProbes` roughly halves it) |
+| Package size | 107 files / 842MB by default (zip 250MB); 92 files / 284MB with `-SkipProbes` (zip 88MB), installer 77MB |
 
 ### Common errors
 
 | Symptom | Cause / Fix |
 |---|---|
 | `libcurl-x64.dll` missing | only the exe was copied; **copy the whole directory / unzip the complete package again** (the DLL must sit next to the exe) |
-| `libwinpthread-1.dll` / `libstdc++-6.dll` / `libgcc_s_*.dll` missing | you have an old (not statically linked) exe; use this v2 portable package and do not mix in old files |
+| `Qt6Core.dll` / `libwinpthread-1.dll` / `libstdc++-6.dll` / `libgcc_s_*.dll` missing | only the exe was copied instead of the whole folder, or the exe is an old build (not statically linked). **Copy the whole directory / unzip again** and do not mix in old files |
 | UIA unavailable / grounding gets slow | UIAutomation ships with Win10/11; if doctor reports it missing, upgrade/repair the system. The engine degrades to Win32 child windows + CV + OCR |
 | OCR initialization failed | Settings → Time & Language → Language → Add a language → Chinese (Simplified); restart the program after installing |
 | `UserData` not writable / configuration cannot be saved | do not put it in Program Files; move it to a writable directory such as `D:\Paperclip` (doctor will tell you) |
@@ -517,7 +544,7 @@ grounding 6/6:  "保存"→#6 button score 1.00 | "保存按钮" 0.95 | "取消�
 click:         hit the target program's WM_COMMAND, locally verified changed (pixels/element state/window: three independent proofs)
 typing:        typed hello_paperclip, cross-process read-back matched, verified changed
 UIA invoke:    button triggered directly through InvokePattern (no coordinates needed)
-e2e:           mock model 3/3 scenarios, 44/44 assertions passed (see→click→DONE / see→type→DONE / 500 retries→DONE)
+e2e:           mock model 4/4 scenarios, 70/70 assertions passed (see→click→DONE / see→type→DONE / 500 retries→DONE / multi-agent acceptance)
 ```
 What is verified: a self-built `paperclip_uitarget.exe` (a standard Win32 control window) acts as the "victim program";
 Paperclip finds the controls through screenshots + the element tree, performs a real click and real typing, and proves with the target program's own event log that the action really arrived.
@@ -525,10 +552,10 @@ Paperclip finds the controls through screenshots + the element tree, performs a 
 ### 3.2 Unit tests
 
 ```
-pc_tests.exe      === 71 run, 0 failed, 708 checks ===   (core/net/vision/agent)
+pc_tests.exe      === 260 run, 0 failed, 3005 checks ===  (core/net/vision/agent)
 pc_tests_core.exe === 18 run, 0 failed, 318 checks ===
-paperclip.exe --selftest   38 项检查，0 失败（离线）
-tests/e2e/run_e2e.py       3/3 场景，44/44 断言（mock 模型，不花钱）
+paperclip.exe --selftest   143 checks, 0 failed (offline)
+tests/e2e/run_e2e.py       4/4 scenarios, 70/70 assertions (mock model, no spend)
 probe_agent / probe_cv / probe_cv2 / probe_sense / probe_platform / probe_ground / probe_studio 全部 PASS
 ```
 

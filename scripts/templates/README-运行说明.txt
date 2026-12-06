@@ -122,7 +122,7 @@ v0.5.0 起桌面工作台默认是 Qt 6 版（paperclip_qt_studio.exe）；旧�
 5) 目录说明
    Public\config.txt   配置（API key 在这里填）
    UserData\           运行数据：日志、记忆数据库、截图、录制的脚本（可随包迁移）
-   libcurl-x64.dll      HTTP 库（主程序依赖的非系统 DLL 之一）
+   libcurl-x64.dll      HTTP 库（命令行程序只依赖这一个第三方 DLL）
    Qt6Core/Gui/Widgets.dll  Qt 6 运行时（Qt 版工作台必需；Qt6Network.dll 供插件使用）
    libgcc_s_seh-1.dll / libstdc++-6.dll / libwinpthread-1.dll  Qt 版所需的 MinGW 运行时
    platforms\           Qt 平台插件（qwindows.dll，Qt 版必需，缺了界面打不开）

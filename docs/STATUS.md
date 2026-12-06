@@ -2847,3 +2847,53 @@ tests/e2e/test_studio_images.py                  PASS
 中文诊断，`tools[9:13]` 期望 `coding_path_denied ×2 + no_vision + policy_denied`；`test_studio_agent_pipe.py` 的
 `timeout` 从 40s 提到 180s（`--smoke` 本身约 60-70s），`TemporaryDirectory(ignore_cleanup_errors=True)`
 避免子进程退出瞬间的文件锁把已通过的用例判成失败。
+
+
+## lead — 模型调用重试策略修正 + 发行包校验（2026-12-06）
+
+### A. 缺陷：HTTP 500 从不重试，`error_retry_done` 场景长期挂
+
+`src/agent/loop.cpp` 的 `transient` 名单原本只有 `429/502/503/504` + 传输失败，
+**不含 500**。而 `tests/e2e/scenarios/error_retry_done.json` 注入的是 500，
+同文件 `src/agent/diag.cpp:86` 的 `classifyModelFailure` 又把 `httpStatus >= 500`
+一律归类为 `server` —— 分类器认为 500 与 503 同类，重试策略却不认，两处口径不一致。
+
+证据（修前）：`python tests\e2e\run_e2e.py --keep-going` → 3/4 场景、60/68 checks；
+`error_retry_done` 报 `退出码 实际 1，期望 0` / `请求次数 实际 1，期望 4` / 工具序列 `[]`。
+`git log -S"httpStatus == 500" -- src/agent/loop.cpp` 无命中 → 500 从来没进过名单，
+不是环境回归；README/STATUS 里「500 重试→DONE PASS」的断言当时并不成立。
+
+### B. 修法：把 5xx 判定集中到一处，循环不再手写状态码
+
+1. `include/paperclip/agent/diag.h` 新增 `bool isTransientHttpStatus(int httpStatus);`
+   并写清语义：**只有「这次尝试」失败的状态可重放（429 + 全部 5xx）**；4xx 是对请求
+   本身的裁决（key 无效 / 模型不存在 / 体不合法），重放只会把同一次拒绝再计费一次。
+2. `src/agent/diag.cpp` 实现 `isTransientHttpStatus`：`429` 或 `500..599`。
+   注释明确 500 必须在内：网关/代理把上游失败报成 500 的次数远多于 502/503/504。
+3. `src/agent/loop.cpp:561` 的 `transient` 改成一行的
+   `isTransientHttpStatus(reply.httpStatus) || transportFailure`，删掉手写的状态码枚举。
+   其余逻辑不动：`kMaxRetries = 2`、`1000 * (1 << attempt)` 退避（1s/2s）、
+   `emptyCompletion` 单次重试、`options.maxTokens > 0` 时不重放（预算模式下失败请求
+   可能已计费）——这些策略保持原样。
+
+### C. 回归
+
+```
+python tests\e2e\run_e2e.py --keep-going    -> 4/4 场景 PASS, 70/70 checks
+  error_retry_done   PASS (16/16, 2.6s)   # 修前 FAIL 6/14
+  see_click_done     PASS (15/15)
+  see_type_done      PASS (16/16)
+  team_captcha       PASS (23/23)
+cmake --build build --target pc_tests        -> OK
+pc_tests.exe                                 -> === 260 run, 0 failed, 3005 checks ===
+```
+
+新增单测 `tests/test_agent.cpp` `PC_TEST(agent, retry_policy_transient_statuses)`
+（20 checks）把策略钉住：`429` 与 `500/501/502/503/504/505/599` 必须为真；
+`0/200/301/400/401/403/404/413/415/422/499/600` 必须为假；
+并断言 `classifyModelFailure(500) == "server"`，保证分类与重试口径永远一致。
+
+### D. 顺带修正的文档事实
+
+README 两版的测试数字原本写 `pc_tests 71 run/708 checks`、`--selftest 38 项`、
+`e2e 3/3 场景、44/44`，与实测（260/3005、143 项、4/4 场景 70/70）不符，已全部改成本次实测值。

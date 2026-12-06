@@ -40,6 +40,7 @@
 # test run artifacts (mock server logs, request dumps, port files)
 /tests/e2e/_runs/
 /tests/e2e/_tmp/
+/tests/e2e/report.txt
 /scripts/w4/
 
 # ---- private plugins ----------------------------------------------------

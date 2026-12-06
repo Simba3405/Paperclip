@@ -315,14 +315,29 @@ option cli_first 0                 # 关闭"命令行优先"策略
 ## 便携运行（跨电脑）
 
 把整个文件夹拷到**任意 Windows 10/11 x64** 机器即可运行，**不需要安装 MinGW/编译环境**：
-MinGW 运行时（`libwinpthread` / `libstdc++` / `libgcc_s`）已**静态链接进 exe**，
-随包的非系统 DLL **只有 `libcurl-x64.dll`** 一个。
+随包 DLL 一共 8 个，按用途分三组（`objdump -p` 实测，22 个 PE 全扫过）：
+
+- `libcurl-x64.dll` — **唯一给 C++ 主程序用的第三方 DLL**，`paperclip.exe` /
+  `paperclip_doctor.exe` / `paperclip_qt_studio.exe` 都导入它。
+- `Qt6Core/Gui/Widgets/Network.dll` — Qt 版工作台专用，只有 `paperclip_qt_studio.exe`
+  和 Qt 插件导入。
+- `libgcc_s_seh-1.dll` / `libstdc++-6.dll` / `libwinpthread-1.dll` — **Qt 官方预编译二进制
+  自己带出来的** MinGW 运行时（Qt 用 MinGW 编译），不是我们的 exe 需要。
+
+我们自己的 exe（含探针）把 MinGW 运行时**静态链接**进主体：`objdump -p paperclip.exe` 的
+导入表里没有 `libwinpthread-1.dll` / `libstdc++-6.dll` / `libgcc_s_*.dll`。`objdump` 另外报的
+`UxTheme.dll` / `d3d9.dll` / `SHCORE.dll` / `Normaliz.dll` 都在 `C:\Windows\System32` 里，
+是 Win10/11 自带，不需要随包。这条线有守卫：`scripts\check_deps.ps1` 与 `package.ps1` 的
+依赖扫描发现我们自己的 exe 引入 MinGW 运行时就**直接打包失败**。
+
+**整个文件夹不能拆**：只拷 exe 会让 Qt 版工作台开不了界面（缺 `Qt6*.dll` 或
+`platforms\qwindows.dll`）。只跑纯命令行的话，`paperclip.exe` + `libcurl-x64.dll` 就够。
 
 ### 打包
 
 ```powershell
 .\scripts\build.ps1                 # 构建（含静态链接 MinGW 运行时）
-.\scripts\package.ps1 -Zip          # 产出 dist\Paperclip-v2\ + dist\Paperclip-v2-<yyyyMMdd-HHmm>.zip
+.\scripts\package.ps1 -Zip          # 产出 dist\Paperclip-v0.5.0\ + dist\Paperclip-v0.5.0-<yyyyMMdd-HHmm>.zip
 ```
 
 `package.ps1` 会：用 `objdump` 递归扫描所有 exe/dll 的导入，把"非 system32 的 DLL"自动收集进包（白名单只有
@@ -332,23 +347,33 @@ MinGW 运行时（`libwinpthread` / `libstdc++` / `libgcc_s`）已**静态链接
 生成运行说明与 3 个 bat 启动器。
 
 - **开箱即用包（内置模型，用户零下载）**：`.\scripts\package.ps1 -BundleModels -SkipProbes` 产出
-  `dist\Paperclip-v2-full\`（约 **3.2GB**）：额外内置 `local_ai\bin\`（llama.cpp 运行时，objdump 依赖校验）
+  `dist\Paperclip-v0.5.0-full\`（约 **3.2GB**）：额外内置 `local_ai\bin\`（llama.cpp 运行时，objdump 依赖校验）
   + `local_ai\models\`（Qwen2.5-VL-3B Q4 1840MB + mmproj f16 1276MB），config 为 HYBRID 路由（vision/recon→local-vl）。
   `run_cli.bat` / `run_studio.bat` 会在 8081 未启动时自动 `-Action start -Mode hybrid`。默认只出文件夹（zip 慢且收益低，
   显式 `-Zip` 才打包）。
 
 ```
-dist\Paperclip-v2\
-  paperclip.exe  paperclip_studio.exe  paperclip_inspect.exe  paperclip_doctor.exe  paperclip_uitarget.exe
-  probe_*.exe                  # 可选探针（-SkipProbes 可去掉，让包小一半）
-  libcurl-x64.dll              # 唯一随包的非系统 DLL
+dist\Paperclip-v0.5.0\        # -SkipProbes 产物：92 个文件 / 284MB
+  paperclip.exe  paperclip_inspect.exe  paperclip_doctor.exe  paperclip_uitarget.exe
+  paperclip_qt_studio.exe      # Qt 6 可视化工作台（默认前端）
+  probe_*.exe                  # 可选探针（默认随包，占 584MB；-SkipProbes 去掉后 92 文件 / 284MB）
+  libcurl-x64.dll              # 唯一给我们自己的 exe 用的第三方 DLL
+  Qt6Core.dll  Qt6Gui.dll  Qt6Widgets.dll  Qt6Network.dll
+  libgcc_s_seh-1.dll  libstdc++-6.dll  libwinpthread-1.dll
+                               # 上面 7 个 DLL 与下面 6 个插件目录由 windeployqt 部署（Qt 不走静态链接）
+  platforms\  styles\  imageformats\  tls\  generic\  networkinformation\
   Public\config.txt            # 脱敏模板：把 sk-REPLACE_ME 换成你自己的 key（本地模型块用 no-key，可离线）
   Public\broker\ocr_worker.ps1 # OCR 兜底 worker（可选路径）
   scripts\local_model.ps1      # 本地模型管理器（全离线模式：setup/start/stop/status/chat/bench/config）
-  docs\LOCAL_MODEL.md          # 本地模型文档（档位/镜像/调优/常见错误）；另含 VISION_GUIDE.md、LOCAL_VLM_PROMPTS.md
+  docs\                        # 27 个 Markdown（本地模型 / 视觉 / 插件 / 实测验收等）
+  assets\branding\             # logo（安装向导、关于页）
+  plugins\                     # devtools / download / vscode，共 22 个文件
   UserData\                    # 运行数据（日志/记忆/截图），首次为空
-  README-运行说明.txt
-  run_cli.bat  run_studio.bat  run_doctor.bat
+  README.md  README.en.md      # 完整说明（简体中文 / English）
+  README-运行说明.txt  README-EN.txt # 开箱即用运行说明（中文 / English）
+  LICENSE  THIRD_PARTY_NOTICES.md  CONTRIBUTING.md
+  .package_ready               # 打包清单：文件数与总字节，用来判断一个拷贝是否完整
+  run_cli.bat  run_studio.bat  run_doctor.bat  download_models.bat
 ```
 
 ### 使用
@@ -362,8 +387,8 @@ dist\Paperclip-v2\
 
 | 类别 | 内容 |
 |---|---|
-| 随包 DLL | `libcurl-x64.dll`（HTTP，唯一非系统 DLL，3.4MB） |
-| MinGW 运行时 | **静态链接**（objdump 已验证无 `libwinpthread-1.dll`/`libstdc++-6.dll`/`libgcc_s_*.dll`） |
+| 随包 DLL（共 8 个） | `libcurl-x64.dll`（HTTP，3.4MB）＋ Qt 版专用 `Qt6Core`/`Qt6Gui`/`Qt6Widgets`/`Qt6Network.dll` ＋ Qt 自带的 `libgcc_s_seh-1`/`libstdc++-6`/`libwinpthread-1.dll` |
+| MinGW 运行时 | 我们自己的 exe **静态链接**（objdump 已验证无 `libwinpthread-1.dll`/`libstdc++-6.dll`/`libgcc_s_*.dll`）；随包那三个只供 Qt DLL 用 |
 | 系统 DLL（Win10/11 自带） | `d3d11` / `dxgi` / `d3dcompiler_47`（采集+Studio）、`uiautomationcore`（UIA）、`ksuser`/`winmm`（音频）、`bcrypt`/`crypt32`（TLS）、`runtimeobject`/`windowsapp`（WinRT，可选） |
 | 系统要求 | Windows 10/11 x64；DXGI 建议 Win10；OCR 需 Win10 1809+ |
 
@@ -384,14 +409,14 @@ dist\Paperclip-v2\
 | `paperclip_doctor.exe`（dist / 干净 PATH） | **PASS=23 WARN=3 FAIL=0**，exit 0（WARN：模板 key、WinRT 可选 DLL） |
 | `paperclip_studio.exe --frames 60`（dist / 干净 PATH） | **exit 0**（60 帧后自动退出） |
 | zip 解压后再跑 selftest | **68 项 0 失败**，exit 0 |
-| 包大小 | 25 文件 / 399MB（zip 121MB；`-SkipProbes` 约减半） |
+| 包大小 | 默认 107 文件 / 842MB（zip 250MB）；`-SkipProbes` 后 92 文件 / 284MB（zip 88MB），安装包 77MB |
 
 ### 常见报错
 
 | 现象 | 原因 / 解法 |
 |---|---|
 | 缺少 `libcurl-x64.dll` | 只拷了 exe；**整目录拷贝/重新解压完整包**（DLL 必须和 exe 同级） |
-| 缺少 `libwinpthread-1.dll` / `libstdc++-6.dll` / `libgcc_s_*.dll` | 拿到的是旧版（未静态链接）exe；用本 v2 便携包，不要混用旧文件 |
+| 缺少 `Qt6Core.dll` / `libwinpthread-1.dll` / `libstdc++-6.dll` / `libgcc_s_*.dll` | 只拷了 exe、没拷整目录；或用的是旧版（未静态链接）exe。**整目录拷贝/重新解压**，别混用旧文件 |
 | UIA 不可用 / grounding 变慢 | Win10/11 自带 UIAutomation；doctor 报缺失则升级/修复系统。引擎会降级到 Win32 子窗口+CV+OCR |
 | OCR 初始化失败 | 设置 → 时间和语言 → 语言 → 添加语言 → 中文(简体)；装完重启程序 |
 | `UserData 不可写` / 配置无法保存 | 别放 Program Files，移到 `D:\Paperclip` 等可写目录（doctor 会提示） |
@@ -518,7 +543,7 @@ grounding 6/6:  "保存"→#6 button score 1.00 | "保存按钮" 0.95 | "取消�
 click:         命中目标程序 WM_COMMAND，本地验证 changed（像素/元素状态/窗口三路证据）
 typing:        输入 hello_paperclip，跨进程读回一致，验证 changed
 UIA invoke:    通过 InvokePattern 直接触发按钮（不需要坐标）
-e2e:           mock 模型 3/3 场景、44/44 断言通过（see→click→DONE / see→type→DONE / 500重试→DONE）
+e2e:           mock 模型 4/4 场景、70/70 断言通过（see→click→DONE / see→type→DONE / 500重试→DONE / 多智能体验收）
 ```
 验收内容：自建 `paperclip_uitarget.exe`（标准 Win32 控件窗口）作为"受害者程序"，
 Paperclip 通过截屏+元素树找到控件、真实点击、真实输入，并用目标程序自己的事件日志证明动作确实到达。
@@ -526,10 +551,10 @@ Paperclip 通过截屏+元素树找到控件、真实点击、真实输入，并
 ### 3.2 单元测试
 
 ```
-pc_tests.exe      === 71 run, 0 failed, 708 checks ===   (core/net/vision/agent)
+pc_tests.exe      === 260 run, 0 failed, 3005 checks ===  (core/net/vision/agent)
 pc_tests_core.exe === 18 run, 0 failed, 318 checks ===
-paperclip.exe --selftest   38 项检查，0 失败（离线）
-tests/e2e/run_e2e.py       3/3 场景，44/44 断言（mock 模型，不花钱）
+paperclip.exe --selftest   143 项检查，0 失败（离线）
+tests/e2e/run_e2e.py       4/4 场景，70/70 断言（mock 模型，不花钱）
 probe_agent / probe_cv / probe_cv2 / probe_sense / probe_platform / probe_ground / probe_studio 全部 PASS
 ```
 

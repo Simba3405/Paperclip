@@ -558,9 +558,7 @@ struct AgentRuntime::Impl {
                  containsIgnoreCase(reply.errorBody, "exceeds the context window"));
             const bool transportFailure = reply.httpStatus == 0 && !reply.error.empty() &&
                                           reply.promptTokens == 0 && reply.completionTokens == 0;
-            const bool transient = reply.httpStatus == 429 || reply.httpStatus == 502 ||
-                                   reply.httpStatus == 503 || reply.httpStatus == 504 ||
-                                   transportFailure;
+            const bool transient = isTransientHttpStatus(reply.httpStatus) || transportFailure;
             // A 200 answer with no text and no reported usage is a gateway hiccup, not
             // a billed request: allow exactly one immediate retry even in budget mode.
             const bool emptyCompletion = reply.error.empty() && reply.httpStatus == 0 &&

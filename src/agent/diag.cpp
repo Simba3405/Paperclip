@@ -77,6 +77,15 @@ std::string redactSecrets(const std::string& text) {
 }
 
 // ------------------------------ classify / hints ------------------------------
+bool isTransientHttpStatus(int httpStatus) {
+    // 429 is a rate limit, 5xx is a server-side failure of this attempt; both are
+    // cheap to replay once the caller has waited. Every other status is a verdict
+    // on the request itself (bad key, bad model, malformed body) or a redirect
+    // the HTTP layer already followed, so replaying it cannot change the answer.
+    if (httpStatus == 429) return true;
+    return httpStatus >= 500 && httpStatus <= 599;
+}
+
 std::string classifyModelFailure(int httpStatus, const std::string& transportError) {
     if (httpStatus == 400 || httpStatus == 413 || httpStatus == 415 || httpStatus == 422)
         return "bad_request";

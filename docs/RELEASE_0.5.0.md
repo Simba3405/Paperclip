@@ -122,14 +122,22 @@ option permission_mode auto       # read-only | workspace | full | auto
 - 「开发任务 / 命令行开发模式」**不禁用** UI 与命令行工具：`click`/`type`/`key`/`see`/`run` 仍在工具清单里，
   只是默认不主动用、按权限档询问。之前提示词写成「只使用授权项目目录的开发工具」，读起来像禁用，已改写。
 - 交付物：
-  - 便携目录 `dist\Paperclip-v0.5.0`（92 个文件，298,103,037 字节 / 约 284 MB），整个文件夹拷走即可运行。
-  - 便携包 `dist\Paperclip-v0.5.0-portable.zip`（91,922,452 字节 / 约 88 MB）。
-  - 安装包 `dist\Paperclip-v0.5.0-Setup.exe`（80,952,789 字节 / 约 77 MB），Inno Setup 6 编译。
+  - 便携目录 `dist\Paperclip-v0.5.0`（92 个文件 / 约 284 MB），整个文件夹拷走即可运行。
+    默认构建（带探针）是 107 个文件 / 约 842 MB；探针占 584 MB，发版用 `-SkipProbes`。
+  - 便携包 `dist\Paperclip-v0.5.0-portable.zip`（约 88 MB）。
+  - 安装包 `dist\Paperclip-v0.5.0-Setup.exe`（约 77 MB），Inno Setup 6 编译。
     `/VERYSILENT /DIR=<dir>` 安装后 `paperclip.exe --version` 输出 `Paperclip 0.5.0`、
     `paperclip_qt_studio.exe --smoke` exit 0；卸载后安装目录与开始菜单项均已移除，
     只保留程序运行时自己创建的 `UserData\`（会话历史与记忆库，卸载不清用户数据）。
-  - 三个产物的 SHA-256 与字节数见 `dist\SHA256SUMS.txt`（该文件在包外，不会因
-    文档内容变化而反复变动）。
+  - **精确字节数与哈希不写在本文件里**：本文件本身会被打进便携目录和安装包，写死数字
+    必然自相矛盾。权威数据在包外：
+    - `dist\SHA256SUMS.txt` — `sha256sum -c` 可直接校验的清单（纯 `hash  name` 行，无行尾尾巴）。
+    - `dist\SHA256SUMS-bytes.txt` — 每个产物的精确字节数与 MB。
+    - 两份都由 `scripts\package.ps1 -Sums` 生成，随包一起重生成。
+  - `scripts\verify_release.ps1` 重新算出上面全部结论（只读，不打包）：11 项检查覆盖产物哈希与字节、
+    包内 27 项必需文件、6 个 Qt 插件目录、`docs\` 与仓库逐文件一致、根目录 5 份文档、
+    两套运行说明的版本横幅、zip 内容与目录双向一致、`.package_ready` 清单、密钥泄漏、
+    `UserData` 必须为空、以及「安装包是否比清单新」（防止改完文档忘了重编）。
   - 包内 `Public\config.txt` 的 key 全部为 `sk-REPLACE_ME`；`UserData` 只保留空目录
     （早期构建曾把开发机的 `paperclip.db` 带进包内，已修）。
 - 安装向导恢复「选择目标位置」页（`DisableDirPage=no`），可以装到别的盘/目录；静默安装仍装到默认位置，

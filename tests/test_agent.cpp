@@ -3671,6 +3671,21 @@ PC_TEST(agent, model_failure_classification) {
     PC_CHECK(modelFailureHint("not_found", "p", "m").find("模型名") != std::string::npos);
 }
 
+PC_TEST(agent, retry_policy_transient_statuses) {
+    // The agent loop replays a failed model call only when the failure is the
+    // attempt's, not the request's. Lock the list down: 429 and every 5xx are
+    // transient; a 4xx verdict is deterministic, so a retry would only bill the
+    // same rejection twice.
+    PC_CHECK(isTransientHttpStatus(429));
+    for (int status : {500, 501, 502, 503, 504, 505, 599}) PC_CHECK(isTransientHttpStatus(status));
+    for (int status : {0, 200, 301, 400, 401, 403, 404, 413, 415, 422, 499, 600})
+        PC_CHECK(!isTransientHttpStatus(status));
+    // 500 is a server-side failure of this attempt, same class as 503: the
+    // classifier and the retry policy must never disagree about a status.
+    PC_CHECK_STR_EQ(classifyModelFailure(500, ""), "server");
+    PC_CHECK_STR_EQ(classifyModelFailure(503, ""), "server");
+}
+
 PC_TEST(agent, model_probe_unreachable_is_network) {
     Config config;
     Provider p;

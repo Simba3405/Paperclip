@@ -47,6 +47,16 @@ std::vector<ModelProbeResult> probeConfiguredModels(const Config& config, int ti
 // Classify a failed model call: no_key (401/403), not_found (404), quota (429),
 // network (connect/timeout/ssl/dns), server (5xx), unknown.
 std::string classifyModelFailure(int httpStatus, const std::string& transportError);
+
+// True for HTTP statuses a caller may replay after a short backoff: 429 and 5xx.
+// Everything else is deterministic for the same request body -- a retry would
+// only bill the same rejection twice -- so it must fail fast. 500 is included
+// on purpose: gateways and proxies report a failed upstream attempt as 500 far
+// more often than 502/503/504, and the agent loop treats it as the same class
+// of transient server failure that classifyModelFailure() calls "server".
+// A transport-level failure (status 0) is not covered here: replaying it is
+// only safe when the response reported no usage, which the caller must check.
+bool isTransientHttpStatus(int httpStatus);
 std::string modelFailureHint(const std::string& category, const std::string& providerId,
                              const std::string& modelId);
 

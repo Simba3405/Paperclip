@@ -24,6 +24,12 @@ where the full text lives.
 The console and CLI executables (`paperclip.exe`, probes) do not need Qt; they link the
 MinGW runtime statically and only require `libcurl-x64.dll` next to the binary.
 
+The Qt DLLs staged by `windeployqt` are themselves prebuilt with MinGW, so they import
+`libgcc_s_seh-1.dll` / `libstdc++-6.dll` / `libwinpthread-1.dll` and they also import each
+other. Those three therefore ship in the release package even though none of our own
+executables imports them. This is the LGPL-3.0 relinking situation described above: the Qt
+DLLs stay replaceable as plain files next to the executable.
+
 ## Full license texts
 
 - curl: `third_party/curl/include/curl/curlver.h` carries the license header; the full

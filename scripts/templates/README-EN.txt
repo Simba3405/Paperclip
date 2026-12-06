@@ -162,7 +162,8 @@ Licence and documentation (all bundled in this package, readable offline)
    Public\config.txt         configuration (put the API key here)
    UserData\                 runtime data: logs, memory database, screenshots, recorded
                              scripts (can be migrated with the package)
-   libcurl-x64.dll           HTTP library (one of the non-system DLLs the main program uses)
+   libcurl-x64.dll           HTTP library (the only third-party DLL the command-line
+                             programs need)
    Qt6Core/Gui/Widgets.dll   Qt 6 runtime (required by the Qt workbench; Qt6Network.dll
                              is used by plugins)
    libgcc_s_seh-1.dll / libstdc++-6.dll / libwinpthread-1.dll
