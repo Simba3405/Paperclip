@@ -1,0 +1,16 @@
+# Paperclip 配置示例 —— 复制为 config.txt 并填入真实 key
+# vision <名> <base_url> <api_key> <model_id>
+vision main  https://api.moonshot.cn/v1   sk-填这里  moonshot-v1-8k-vision-preview
+# text   <名> <base_url> <api_key> <model_id>
+text   coder https://api.deepseek.com/v1  sk-填这里  deepseek-coder
+text   cheap https://api.deepseek.com/v1  sk-填这里  deepseek-chat
+# 路由: 任务类型 -> 模型
+route  vision main
+route  coding coder
+route  chat cheap
+# 选项
+option max_steps 60
+option shot_width 1280
+# 权限档: read-only | workspace | full | auto（默认 auto）
+# 档位只决定哪些动作会先询问，不会让任何工具消失
+option permission_mode auto

@@ -1,0 +1,40 @@
+# ============================================================
+# Paperclip 模型配置
+#
+# 分层视觉 + 多智能体团队配置：
+#   planner  —— 主 Agent（规划/综合），用强模型
+#   vision   —— 视觉大模型（看图回答：验证码/游戏画面/UI 理解），可用便宜/免费模型
+#   recon    —— 侦察子 Agent（频繁看局部画面，用最便宜/最快的视觉模型）
+#   fighter  —— 战斗/操作规划子 Agent（文本模型即可）
+#   synth    —— 综合/裁决子 Agent（可用中等模型）
+#   chat/coding —— 通用文本
+#
+# 格式: vision|text <别名> <base_url> <api_key> <model_id>
+# 真·多模态示例（OpenAI 兼容端点，任选一个填 key）：
+#   vision qwen-vl  https://dashscope.aliyuncs.com/compatible-mode/v1  sk-xxx  qwen-vl-max
+#   vision gemini   https://generativelanguage.googleapis.com/v1beta/openai  sk-xxx  gemini-2.0-flash
+#   vision glm4v   https://open.bigmodel.cn/api/paas/v4  sk-xxx  glm-4v-flash
+#   route vision qwen-vl
+#   route recon  glm4v
+# ============================================================
+
+text  flash  https://api.deepseek.com/v1  sk-006ceb82b3384aad8bea3f0df906376e  deepseek-flash
+text  pro    https://api.deepseek.com/v1  sk-006ceb82b3384aad8bea3f0df906376e  deepseek-v4-pro
+
+# 主规划 / 通用
+route planner pro
+route chat    flash
+route coding  pro
+route synth   pro
+route fighter flash
+
+# 视觉任务：默认无多模态模型 → 本地视觉回退（describe/OCR/UIA/模板）
+route vision  flash
+
+# 运行参数
+option max_steps   0
+option max_tokens  4000000
+option max_minutes 30
+option shot_width  1280
+option max_team_agents 8
+option vlm_max_width 1280

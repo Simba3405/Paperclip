@@ -1,0 +1,41 @@
+# ============================================================
+# Paperclip 模型配置（Beta 0.0.9）
+#
+# 默认：语言 + 视觉都走云端 API（在 Studio 设置 → API 里填 Key）
+# 本地模型可选（设置 → API → 本地模型，或运行 download_models.bat）
+#
+# 格式: vision|text <别名> <base_url> <api_key> <model_id>
+# 视觉 API 示例（任选其一填 key）：
+#   vision qwen-vl  https://dashscope.aliyuncs.com/compatible-mode/v1  sk-xxx  qwen-vl-max
+#   vision glm-4v   https://open.bigmodel.cn/api/paas/v4  sk-xxx  glm-4v-flash
+#   vision gemini   https://generativelanguage.googleapis.com/v1beta/openai  sk-xxx  gemini-2.0-flash
+#   vision openai-v  https://api.openai.com/v1  sk-xxx  gpt-4o-mini
+# ============================================================
+
+text  flash  https://api.deepseek.com/v1  sk-006ceb82b3384aad8bea3f0df906376e  deepseek-flash
+text  pro    https://api.deepseek.com/v1  sk-006ceb82b3384aad8bea3f0df906376e  deepseek-v4-pro
+
+# 主规划 / 通用
+route planner pro
+route chat    flash
+route coding  pro
+route synth   pro
+route fighter flash
+
+# 视觉：默认云端 API（没填 key 时自动降级本地 OCR/UIA，不会卡任务）
+vision qwen-vl  https://dashscope.aliyuncs.com/compatible-mode/v1  sk-REPLACE_ME  qwen-vl-max
+route vision  qwen-vl
+route recon   qwen-vl
+
+# 可选：本地视觉模型（下载后启用，见 设置 → API → 本地模型）
+# vision local-vl  http://127.0.0.1:8081/v1  no-key  qwen2.5-vl-3b
+# route vision  local-vl
+# route recon   local-vl
+
+# 运行参数
+option max_steps   0
+option max_tokens  4000000
+option max_minutes 30
+option shot_width  1280
+option max_team_agents 0
+option vlm_max_width 640
