@@ -1,0 +1,4 @@
+vision mock http://127.0.0.1:18923/v1 sk-mock mock-vision
+route vision mock
+option max_steps 10
+option shot_width 640
