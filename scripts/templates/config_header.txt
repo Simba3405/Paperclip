@@ -1,0 +1,14 @@
+# ============================================================
+# Paperclip 便携版配置模板（已脱敏，可直接编辑）
+#
+# 用法：把下面每个 sk-REPLACE_ME 替换成你自己的 API key
+#   - DeepSeek 控制台：https://platform.deepseek.com/  （推荐，便宜）
+#   - 或任意 OpenAI 兼容端点（base_url 写成 .../v1）
+# 没有 key 也能先跑 run_cli.bat 做本地自检；联网任务才需要 key。
+#
+# 格式（每行一条，注释以 # 开头）：
+#   text    <别名> <base_url> <api_key> <model_id>
+#   vision  <别名> <base_url> <api_key> <model_id>   # 可选：多模态模型
+#   route   <任务> <别名>                             # planner/chat/coding/vision/recon/...
+#   option  <键> <值>
+# ============================================================
