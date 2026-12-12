@@ -1,0 +1,34 @@
+# Line endings: normalize to LF inside the repository, check out with the
+# platform default (CRLF on Windows). This keeps diffs readable without
+# rewriting the working tree of existing Windows checkouts.
+* text=auto
+
+*.cpp   text
+*.h     text
+*.hpp   text
+*.c     text
+*.cmake text
+*.md    text
+*.py    text
+*.json  text
+*.iss   text
+*.ps1   text
+*.bat   text
+*.cmd   text
+CMakeLists.txt text
+.gitignore     text
+.gitattributes text
+*.example      text
+
+# Binary assets: never touch.
+*.png   binary
+*.ico   binary
+*.dll   binary
+*.a     binary
+*.lib   binary
+*.gguf  binary
+*.zip   binary
+
+# Vendored third-party sources keep their upstream bytes verbatim so they can
+# be re-synced by checksum.
+third_party/** -text
