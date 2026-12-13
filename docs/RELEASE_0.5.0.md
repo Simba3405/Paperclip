@@ -99,6 +99,38 @@ option permission_mode auto       # read-only | workspace | full | auto
   `src/vision/capture_dxgi.cpp` 与 `tests/probes/probe_studio.cpp`。中英两版共 52 条链接逐条校验，
   无缺失目标。
 
+## 工具协议：JSON 优先，手册按章加载
+
+模型现在用 JSON 指名工具，旧 XML 标签继续兼容；两种写法可混在一条回复里，按出现位置执行。
+
+- **两种形状**：嵌套形 `{"click": {"target": "保存"}}`（键是工具名，值是参数对象）与显式形
+  `{"tool": "click", "target": "保存"}`（`tool` 指名，同级键是参数）。一个对象可带多个调用，
+  `{"see": {}, "click": {"target": "保存"}}` 按写入顺序执行——不是 JSON 库的字母序
+  （`click` 排在 `see` 前，直接照字母序会先点后看）。
+- **标量有落点**：`{"wait": 500}` → `ms`，`{"run": "dir"}` → `cmd`；字符串数组按行合并为正文
+  （`{"write": {"path": "a.txt", "content": ["第一行", "第二行"]}}`）。
+- **只有注册表里的工具名算调用**：散文里的 `{"note": …}`、`{"temperature": 0.7}`、协议回显
+  `{"name": "click"}` 一律不执行；名字还必须落在 `[a-z0-9_]` 内。这条闸门是「更直观」不等于
+  「更危险」的分界。
+- **调用不再漏进聊天**：`displayReply` 与 Studio 的 `stripToolMarkup` 原来只清洗 XML，模型发 JSON
+  会把整段调用原文显示给用户。现在 `ToolRegistry::stripToolCalls` 先清标签、再按跨度挖掉 JSON 调用，
+  状态行与聊天正文都走它。
+
+工具手册拆成 11 章（`observe`/`pointer`/`files`/`shell`/`desktop`/`vision`/`web`/`team`/`meta`/
+`plugin`/`misc`）：
+
+- 系统提示词只带**目录**（1,716 字节）：每章一行，列出章内工具名与一句适用范围。
+  69 个工具的参数、示例和注意事项合计 19,351 字节，需要时按页取，不常驻上下文。
+- 新增 `help` 工具（只读权限）：`<help/>` 目录、`<help section="pointer"/>` 整章、
+  `<help section="click"/>` 单工具页（参数、示例、`注意:` 行）。返回结果作为观测进入历史，
+  取过的页留在本次对话里，不必重复取。
+- 每个工具新增 `doc` 字段（易错工具才有，例如 `edit` 要求唯一匹配、`grep` 跳过 `build/third_party/legacy`、
+  `run` 退出码非 0 即失败），由 `defaultToolDoc()` 按名字兜底填充。
+- `help` 同时进了宽松解析的工具名表与三条受限路线（桌面 / 编码 / 指针窗口）的白名单，
+  否则受限模式下模型能看见目录却取不到页。
+- 固定开销：默认档系统提示词 4,542 字节 / 约 1,050 tokens，本地档 4,120 字节 / 约 954 tokens
+  （原来 62 个工具的 name(params) 平铺换来这份目录 + 按需章节）。
+
 ## 修复
 
 - `permissions.cpp`：`pathInsideWorkspace()` 原来按**进程 cwd** 解析相对路径 target，而工作区来自
@@ -117,7 +149,7 @@ option permission_mode auto       # read-only | workspace | full | auto
 - 新增离线回归：档位别名与路径边界（`permission_mode_names_round_trip`）、逐档询问行为
   （`permission_modes_decide_ask_instead_of_hiding`）、运行模式不再隐藏工具（`run_mode_no_longer_hides_tools`）、
   开发模式提示词不暗示禁用 UI 工具（`coding_mode_prompt_does_not_forbid_ui_tools`）。
-- `pc_tests`：254 用例 / 2911 断言全绿；CLI `--selftest` 143 项全绿；Studio `--smoke` 全绿（含权限档路由与
+- `pc_tests`：264 用例 / 3080 断言全绿；CLI `--selftest` 143 项全绿；Studio `--smoke` 全绿（含权限档路由与
   深色标题栏断言）。
 - 「开发任务 / 命令行开发模式」**不禁用** UI 与命令行工具：`click`/`type`/`key`/`see`/`run` 仍在工具清单里，
   只是默认不主动用、按权限档询问。之前提示词写成「只使用授权项目目录的开发工具」，读起来像禁用，已改写。

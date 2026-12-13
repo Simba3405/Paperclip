@@ -40,6 +40,9 @@ param(
     [switch]$SkipQt,
     [switch]$WithLegacyStudio,
     [switch]$Sums,
+# Rewrite dist\SHA256SUMS*.txt from whatever is already in dist\ - no rebuild,
+# no re-zip. Run it after building the installer so the Setup.exe hash is included.
+[switch]$SumsOnly,
     [switch]$ZipStamp
 )
 
@@ -94,6 +97,15 @@ function Write-ReleaseSums([string]$distRoot, [string]$packageName) {
     [System.IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
     [System.IO.File]::WriteAllText($sidePath, (($sideLines -join "`n") + "`n"), $utf8NoBom)
     return [pscustomobject]@{ sums = $sumsPath; sides = $sidePath; names = @($targets.Name) }
+}
+
+if ($SumsOnly) {
+    $sumInfo = Write-ReleaseSums $distBase $Name
+    if ($null -eq $sumInfo) { Fail ("no .exe/.zip/.msi under " + $distBase) }
+    foreach ($n in $sumInfo.names) { Write-Host ("  hashed " + $n) -ForegroundColor Gray }
+    Write-Host ("[package] SHA256SUMS: " + $sumInfo.sums) -ForegroundColor Green
+    Write-Host ("[package] byte counts: " + $sumInfo.sides) -ForegroundColor Green
+    exit 0
 }
 
 if (-not (Test-Path -LiteralPath $binDir)) { Fail ("build output not found: " + $binDir + " (run .\scripts\build.ps1 first)") }

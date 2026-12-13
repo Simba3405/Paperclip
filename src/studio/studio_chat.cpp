@@ -609,7 +609,11 @@ void appendAssistantOutput(const std::string& text) {
         size_t after = remaining.find('>', innerEnd);
         remaining = after == std::string::npos ? std::string() : remaining.substr(after + 1);
     }
-    const std::string cleaned = stripToolMarkup(remaining);
+    std::string cleaned = stripToolMarkup(remaining);
+    // The JSON dialect takes a second pass: only the live registry knows which names
+    // are real tools, so "{"click": {...}}" is stripped while ordinary JSON in prose
+    // (config snippets, examples) survives.
+    if (ToolRegistry* registry = studioChat().tools.get()) cleaned = registry->stripToolCalls(cleaned);
     if (!trim(cleaned).empty()) appendEntry(makeEntry(ChatRole::Assistant, trim(cleaned)));
 }
 

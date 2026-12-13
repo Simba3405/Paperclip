@@ -297,9 +297,22 @@ int runSelfTest() {
         printf("  ---- 目录前 8 行 ----\n");
         std::vector<std::string> lines = split(catalog, '\n');
         for (size_t i = 0; i < lines.size() && i < 8; i++) printf("  | %s\n", lines[i].c_str());
+        {
+            // Chunked manual: the prompt carries only this index; the chapters load on demand.
+            const std::string index = registry.promptManualIndex();
+            int chapterBytes = 0;
+            for (const char* chapter :
+                 {"observe", "pointer", "files", "shell", "desktop", "vision", "web", "team",
+                  "meta", "plugin", "misc"})
+                chapterBytes += (int)registry.manualSection(chapter).size();
+            printf("  手册目录: %d 字节；各章合计: %d 字节（按需加载，不常驻）\n", (int)index.size(),
+                   chapterBytes);
+        }
 
         Config promptConfig;
         const std::string prompt = buildSystemPrompt(registry, promptConfig);
+        printf("  default profile prompt: %d 字节 / ~%d tokens\n", (int)prompt.size(),
+               estimateTokens(prompt));
         check(prompt.find("命令行优先") != std::string::npos, "system prompt 含 CLI-first 策略");
         check(prompt.find("CLI-first") != std::string::npos, "system prompt 标注 CLI-first");
         check(prompt.find("watch") != std::string::npos && prompt.find("listen") != std::string::npos,
@@ -316,9 +329,9 @@ int runSelfTest() {
         printf("  local profile prompt: %d 字节 / ~%d tokens\n", (int)localPrompt.size(), localTokens);
         check(localTokens <= 1600, "local profile prompt <= 1600 tokens",
               std::to_string(localTokens) + " tokens");
-        check(localPrompt.find("<see/>") != std::string::npos &&
-                  localPrompt.find("<click target=") != std::string::npos,
-              "local prompt 只列核心工具（see/click）");
+        check(localPrompt.find("{\"see\": {}}") != std::string::npos &&
+                  localPrompt.find("{\"click\": {\"target\": \"保存\"}}") != std::string::npos,
+              "local prompt 带核心工具（see/click）的 JSON 写法");
         check(localPrompt.find("只输出 1 个") != std::string::npos, "local prompt 要求每次 1 个工具");
         check(localPrompt.find("必须写成属性") != std::string::npos,
               "local prompt 强调 <vlm> 的 region 必须是属性");

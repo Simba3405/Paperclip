@@ -190,6 +190,61 @@ PC_TEST(agent, parse_json_forms) {
     PC_CHECK(d.empty());
 }
 
+PC_TEST(agent, parse_json_nested_and_multi) {
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    // parseCalls() carries the live registry, which is what a run uses: the registry is
+    // what maps a bare scalar onto the tool's first parameter.
+    auto parseCalls = [&registry](const std::string& text) { return registry.parseCalls(text); };
+
+    // Nested form: the key is the tool name, the value is its argument object.
+    auto a = parseCalls("{\"click\":{\"target\":\"保存\"}}");
+    PC_CHECK(a.size() == 1);
+    PC_CHECK_STR_EQ(a[0].name, "click");
+    PC_CHECK_STR_EQ(ToolRegistry::argOf(a[0], "target"), "保存");
+
+    // One object may carry several calls; they run in the order written, not in the
+    // JSON library's alphabetical key order (click sorts before see).
+    auto b = parseCalls("{\"see\":{},\"click\":{\"target\":\"确定\"}}");
+    PC_CHECK(b.size() == 2);
+    PC_CHECK_STR_EQ(b[0].name, "see");
+    PC_CHECK_STR_EQ(b[1].name, "click");
+    PC_CHECK_STR_EQ(ToolRegistry::argOf(b[1], "target"), "确定");
+
+    // A bare scalar lands on the tool's first parameter (<wait> → ms).
+    auto c = parseCalls("{\"wait\":500}");
+    PC_CHECK(c.size() == 1);
+    PC_CHECK_STR_EQ(c[0].name, "wait");
+    PC_CHECK(ToolRegistry::intArgOf(c[0], "ms", 0) == 500);
+
+    // A bare string lands on the first parameter too (<run> → cmd).
+    auto d = parseCalls("{\"run\":\"dir\"}");
+    PC_CHECK(d.size() == 1);
+    PC_CHECK_STR_EQ(d[0].name, "run");
+    PC_CHECK_STR_EQ(ToolRegistry::argOf(d[0], "cmd"), "dir");
+
+    // Arrays become a multi-line body (a file written line by line).
+    auto e = parseCalls("{\"write\":{\"path\":\"a.txt\",\"content\":[\"一\",\"二\"]}}");
+    PC_CHECK(e.size() == 1);
+    PC_CHECK_STR_EQ(e[0].name, "write");
+    PC_CHECK_STR_EQ(ToolRegistry::argOf(e[0], "path"), "a.txt");
+    PC_CHECK_STR_EQ(ToolRegistry::argOf(e[0], "content"), "一\n二");
+
+    // Both dialects in one reply keep their order; the parser sorts by offset.
+    auto f = parseCalls("先想一下 {\"see\":{}} 再 {\"click\":{\"target\":\"a\"}}");
+    PC_CHECK(f.size() == 2);
+    PC_CHECK_STR_EQ(f[0].name, "see");
+    PC_CHECK_STR_EQ(f[1].name, "click");
+
+    // "note"/"args"/"result" are prose keys, never tool names: a model explaining
+    // itself must not launch an action.
+    PC_CHECK(parseCalls("{\"note\":\"click the save button\"}").empty());
+    // A JSON object whose key is not a registered tool stays prose as well.
+    PC_CHECK(parseCalls("{\"temperature\":0.7}").empty());
+    // {"name":"x"} alone is a protocol echo, not a call.
+    PC_CHECK(parseCalls("{\"name\":\"click\"}").empty());
+}
+
 PC_TEST(agent, parse_tolerant_quoting) {
     auto single = ToolRegistry::parse("<click target='保存'/>");
     PC_CHECK(single.size() == 1);
@@ -502,6 +557,96 @@ PC_TEST(agent, catalog_render) {
         PC_CHECK(!s.summary.empty());
         PC_CHECK(s.handler != nullptr);
     }
+}
+
+PC_TEST(agent, tool_manual_is_chunked) {
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+
+    // The table of contents lists every chapter by name, with its tools, and says how
+    // to load a page — that line is the whole point of the chunked manual.
+    const std::string index = registry.promptManualIndex();
+    // Empty chapters (plugin/misc on a bare registry) are skipped, the rest are listed.
+    for (const char* chapter : {"observe", "pointer", "files", "shell", "desktop", "vision",
+                                "web", "team", "meta"}) {
+        PC_CHECK(index.find(chapter) != std::string::npos);
+    }
+    PC_CHECK(index.find("click") != std::string::npos);
+    PC_CHECK(index.find("<help") != std::string::npos);
+    PC_CHECK(index.find("<click target=") == std::string::npos);  // examples live in chapters
+
+    // A chapter page carries the per-tool detail the catalog's one-liner cannot.
+    const std::string pointer = registry.manualSection("pointer");
+    PC_CHECK(pointer.find("### click") != std::string::npos);
+    // The page teaches the JSON shape the prompt asks for, and keeps XML as the fallback.
+    PC_CHECK(pointer.find("例: {\"click\": {\"target\": ") != std::string::npos);
+    PC_CHECK(pointer.find("兼容: <click target=") != std::string::npos);
+    PC_CHECK(pointer.find("注意: ") != std::string::npos);
+    PC_CHECK(pointer.find("不要自己拼") != std::string::npos);
+    PC_CHECK(pointer.find("### scroll") != std::string::npos);
+
+    // A tool name loads that one page; a Chinese chapter title works too.
+    PC_CHECK(registry.manualSection("click").find("### click") != std::string::npos);
+    PC_CHECK(registry.manualSection("点击与输入").find("### click") != std::string::npos);
+    // Several chapters at once, as the help tool allows.
+    const std::string two = registry.manualSection("pointer, files");
+    PC_CHECK(two.find("### click") != std::string::npos);
+    PC_CHECK(two.find("### read") != std::string::npos);
+
+    // Unknown input is answered with the directory, not a silent empty page.
+    bool found = true;
+    const std::string unknown = registry.manualSection("no_such_chapter", false, false, &found);
+    PC_CHECK(!found);
+    PC_CHECK(unknown.find("no_such_chapter") != std::string::npos);
+    PC_CHECK(unknown.find("observe") != std::string::npos);
+
+    // The chunked index must be strictly smaller than the flat catalog: that is the win.
+    const std::string full = registry.promptCatalog();
+    const std::string indexStyle = registry.promptCatalog(false, false, ToolRegistry::CatalogStyle::Index);
+    PC_CHECK(indexStyle == index);
+    PC_CHECK(indexStyle.size() < full.size());
+}
+
+PC_TEST(agent, help_tool_serves_manual_pages) {
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    PC_CHECK(registry.find("help") != nullptr);
+
+    auto run = [&](std::map<std::string, std::string> args) {
+        ToolContext ctx;
+        ToolCall call;
+        call.name = "help";
+        call.args = std::move(args);
+        return registry.execute(call, ctx);
+    };
+
+    // <help/> — directory only.
+    ToolResult dir = run({});
+    PC_CHECK(dir.ok);
+    PC_CHECK(dir.observation.find("pointer") != std::string::npos);
+    PC_CHECK(dir.observation.find("<help section=") != std::string::npos);
+
+    // <help section="click"/> — one page with its usage example and 注意 paragraph.
+    ToolResult page = run({{"section", "click"}});
+    PC_CHECK(page.ok);
+    PC_CHECK(page.observation.find("### click") != std::string::npos);
+    PC_CHECK(page.observation.find("例: ") != std::string::npos);
+    PC_CHECK(page.observation.find("注意: ") != std::string::npos);
+
+    // The body form is accepted as well.
+    ToolContext bodyCtx;
+    ToolCall bodyCall;
+    bodyCall.name = "help";
+    bodyCall.body = "scroll";
+    ToolResult bodyOnly = registry.execute(bodyCall, bodyCtx);
+    PC_CHECK(bodyOnly.ok);
+    PC_CHECK(bodyOnly.observation.find("### scroll") != std::string::npos);
+
+    // Unknown section: a failed call whose text still tells the model what to do.
+    ToolResult missing = run({{"section", "nope"}});
+    PC_CHECK(!missing.ok);
+    PC_CHECK(missing.error == "manual_section_not_found");
+    PC_CHECK(missing.observation.find("observe") != std::string::npos);
 }
 
 PC_TEST(agent, builtins_offline_dryrun) {
@@ -4382,6 +4527,34 @@ PC_TEST(agent, strip_unparsed_raw_tool_tags) {
     PC_CHECK(stripped.find("结束") != std::string::npos);
     // Unknown HTML-ish tags are left alone.
     PC_CHECK(registry.stripToolTags("<b>bold</b>").find("<b>") != std::string::npos);
+}
+
+PC_TEST(agent, strip_json_tool_calls) {
+    ToolRegistry registry;
+    ToolRegistry::registerBuiltins(registry);
+    // A JSON call must not reach the transcript: the user reads prose, the loop reads the action.
+    const std::string text = "我先点保存 {\"click\":{\"target\":\"保存\"}} 然后继续。";
+    const std::string stripped = registry.stripToolCalls(text);
+    PC_CHECK(stripped.find("{\"click\"") == std::string::npos);
+    PC_CHECK(stripped.find("我") != std::string::npos);
+    PC_CHECK(stripped.find("保存") != std::string::npos);
+    PC_CHECK(stripped.find("然后继续") != std::string::npos);
+
+    // The explicit form is stripped too, in one pass with XML.
+    const std::string mixed =
+        "看一下 <see/> 再 {\"tool\":\"type\",\"target\":\"输入框\",\"text\":\"你好\"} 完成。";
+    const std::string cleaned = registry.stripToolCalls(mixed);
+    PC_CHECK(cleaned.find("<see") == std::string::npos);
+    PC_CHECK(cleaned.find("\"tool\"") == std::string::npos);
+    PC_CHECK(cleaned.find("看一下") != std::string::npos);
+    PC_CHECK(cleaned.find("完成") != std::string::npos);
+
+    // Ordinary JSON in prose survives: only calls against real tools are hidden.
+    const std::string config = "把 temperature 设成 {\"temperature\":0.7} 就行";
+    PC_CHECK(registry.stripToolCalls(config).find("temperature") != std::string::npos);
+    // A JSON object naming an unknown tool is prose, not markup.
+    const std::string prose = "返回 {\"answer\":\"不知道\"} 结束";
+    PC_CHECK(registry.stripToolCalls(prose).find("不知道") != std::string::npos);
 }
 
 // ------------------------------------------------------------------ v0.1.5: web search / http_fetch

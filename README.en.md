@@ -223,7 +223,7 @@ With no vision model configured, `<vlm>` automatically returns the **local visio
 | **balanced (default)** | Qwen2.5-1.5B Q4 | SmolVLM2-2.2B + mmproj | ~3.5GB | 12-20 tok/s |
 | quality | Qwen2.5-3B Q4 | Qwen2.5-VL-3B + mmproj | ~6GB | 7-12 tok/s |
 
-- `--profile local` (or config `option profile local`): the system prompt shrinks from ~4000 tokens to **~320 tokens**, each step makes 1-2 tool calls, so even a weak model executes reliably;
+- `--profile local` (or config `option profile local`): one tool call per step, no long chapters and no team protocol; the system prompt measures **~954 tokens** (default ~1,050 - the difference is the collaboration rules, not the manual index), so even a weak model executes reliably;
 - high-frequency actions (games/repeated clicking) still go through the `<rule>/<play>` local real-time loop (30-60fps) and never touch the model;
 - visual understanding goes through the local VLM (`<vlm>`); when it is not configured/not started, the local fallback returns automatically (describe/OCR/template);
 - details (model choice, the speed budget, troubleshooting, manual configuration): [docs/LOCAL_MODEL.md](docs/LOCAL_MODEL.md).
@@ -544,7 +544,7 @@ grounding 6/6:  "保存"→#6 button score 1.00 | "保存按钮" 0.95 | "取消�
 click:         hit the target program's WM_COMMAND, locally verified changed (pixels/element state/window: three independent proofs)
 typing:        typed hello_paperclip, cross-process read-back matched, verified changed
 UIA invoke:    button triggered directly through InvokePattern (no coordinates needed)
-e2e:           mock model 4/4 scenarios, 70/70 assertions passed (see→click→DONE / see→type→DONE / 500 retries→DONE / multi-agent acceptance)
+e2e:           mock model 5/5 scenarios, 84/84 assertions passed (see→click→DONE / JSON→click→DONE / see→type→DONE / 500 retries→DONE / multi-agent acceptance)
 ```
 What is verified: a self-built `paperclip_uitarget.exe` (a standard Win32 control window) acts as the "victim program";
 Paperclip finds the controls through screenshots + the element tree, performs a real click and real typing, and proves with the target program's own event log that the action really arrived.
@@ -552,10 +552,10 @@ Paperclip finds the controls through screenshots + the element tree, performs a 
 ### 3.2 Unit tests
 
 ```
-pc_tests.exe      === 260 run, 0 failed, 3005 checks ===  (core/net/vision/agent)
+pc_tests.exe      === 264 run, 0 failed, 3080 checks ===  (core/net/vision/agent)
 pc_tests_core.exe === 18 run, 0 failed, 318 checks ===
 paperclip.exe --selftest   143 checks, 0 failed (offline)
-tests/e2e/run_e2e.py       4/4 scenarios, 70/70 assertions (mock model, no spend)
+tests/e2e/run_e2e.py       5/5 scenarios, 84/84 assertions (mock model, no spend)
 probe_agent / probe_cv / probe_cv2 / probe_sense / probe_platform / probe_ground / probe_studio 全部 PASS
 ```
 
@@ -654,37 +654,59 @@ Measured (DeepSeek, real task "list the current directory files from the command
 
 ## 5. Tool protocol (available to the model)
 
-The model outputs XML-style tags (JSON is also accepted), with 1-3 tool calls per step:
+The model names a tool in JSON on every step; the older XML tags still work. Both dialects may appear
+in one reply and run in the order they are written. Tool calls are never echoed to the user: the chat
+shows the cleaned answer plus the tool results.
 
-```
-<see/>                                        screenshot + local perception summary (elements/OCR/foreground window)
-<find query="Save" role="button"/>            grounding candidate list (id/role/text/coordinates/score)
-<click target="Save"/> / <click x="800" y="640"/>   element-level click (UIA Invoke first, coordinates otherwise)
-<type target="username" text="hello"/>        typing (UIA ValuePattern first, otherwise focus + Unicode)
-<key text="ctrl+s"/>                          key combination
-<scroll target="list" dy="-5"/>               scroll
-<run cmd="dir"/>                              execute a command
-<record action="start|stop|replay" name="m"/>  record/replay a macro (serial tasks, games)
-<verify/>                                     verify the previous action
-<learn success="true"/>                       grounding feedback (writes to memory)
-<spawn name="w1" role="coder">target</spawn>  sub-Agent (parallel / isolated screen lock)
-<delegate to="w1">task</delegate>             hand work to a sub-Agent and wait for the result
-<ask>question</ask>  <think>…</think>  DONE   ask / think / done
+```json
+{"see": {}}
+{"find": {"query": "Save", "role": "button"}}
+{"click": {"target": "Save"}}
+{"type": {"target": "username", "text": "hello"}}
+{"key": {"text": "ctrl+s"}}
+{"run": {"cmd": "dir"}}
+{"see": {}, "click": {"target": "Save"}}     // one object may carry several calls, in written order
+{"tool": "click", "target": "Save"}          // explicit form: tool names the call, sibling keys are arguments
 ```
 
-Agent-layer features: lenient parsing (double quotes/single quotes/no quotes/JSON), automatic verification after actions, automatic candidate retry on failure,
-context token budget and compression, sub-Agent container (UI sub-Agents are serialized by an exclusive screen lock).
+- In the nested form the key is the tool name and its value is the argument object; in the explicit form
+  `tool` names the call and the sibling keys are the arguments.
+- A bare scalar lands on the tool's first parameter: `{"wait": 500}` → `ms`, `{"run": "dir"}` → `cmd`.
+  An array of strings is joined into one body, one line per item
+  (`{"write": {"path": "a.txt", "content": ["first line", "second line"]}}`).
+- Argument names match the old XML attributes (`target`/`text`/`cmd`/`path`/`query`/`region`…).
+- Only names that really exist in the registry count as calls: arbitrary JSON in prose (`{"note": …}`,
+  `{"temperature": 0.7}`) is never executed.
 
----
+The XML dialect remains available (`<see/>`, `<click target="Save"/>`, `<write path="a.txt">body</write>`)
+for older prompts and hand-written scripts.
+
+**The manual loads by chapter.** The system prompt carries only the table of contents; parameters, examples
+and caveats are not resident in the context. Fetch a page when needed — fetched pages stay in the conversation:
+
+```json
+{"help": {}}                       the table of contents only (same list as the system prompt)
+{"help": {"section": "pointer"}}   the whole "pointer" chapter
+{"help": {"section": "click"}}     one tool: parameters, examples, caveats
+<help section="click"/>            the old XML form, same effect
+```
+
+Chapters: `observe` perception and locating, `pointer` clicking and typing, `files` files, `shell` commands,
+`desktop` desktop and recording, `vision` vision, `web` web and network, `team` multi-agent,
+`meta` self-check and wrap-up, `plugin` plugins and MCP.
+
+Agent-layer features: lenient parsing (double quotes/single quotes/no quotes/nested JSON and multi-call),
+automatic verification after actions, automatic candidate retry on failure, context token budget and
+compression, sub-Agent container (UI sub-Agents are serialized by an exclusive screen lock).
 
 ## 6. Current status and next steps
 
 ### Done ✅
 - Modular refactor (v1 single file → layered libraries + 7 executables), full build in 12 seconds
 - Local vision engine: DXGI capture / UIA / Win32 controls / in-house CV / native local OCR / grounding / verification / memory / record & replay
-- Agent layer: 24 tools, lenient protocol, autonomous loop, sub-Agent container, CLI (`--selftest` fully passing)
+- Agent layer: 69 tools (including the chapter-loaded `help` manual and 6 browser tools), JSON-first lenient protocol, autonomous loop, sub-Agent container, CLI (`--selftest` 143/143)
 - ImGui Studio: window + live view + element overlay + status bar + 8-panel skeleton (50 FPS)
-- End-to-end acceptance 11/11, unit tests with all 708 assertions passing, every module probe has runnable evidence
+- End-to-end acceptance 5/5 scenarios with 84/84 assertions, unit tests 264 cases / 3,080 assertions passing, every module probe has runnable evidence
 
 ### In progress 🚧
 - **UIA performance**: the full desktop with 483 elements/231ms is usable, but a foreground single-window refresh was measured at 1-2.4s (anomalous); the engine degrades automatically;

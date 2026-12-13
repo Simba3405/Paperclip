@@ -137,7 +137,9 @@ cmake --build build --target paperclip_inspect -j 16 ; .\build\bin\paperclip_ins
 - **`vision/ocr.h`**：`OcrEngine::recognize(Image)` → `OcrLine`（图像坐标）。内部负责缩放与坐标还原。
 - **`vision/engine.h`**：`VisionEngine` 是唯一门面，agent/studio 只用它。`perceive()` 要并行/流水线，
   目标 1080p 全量 < 120ms（UIA ~15ms / OCR ~60ms / CV ~30ms）。
-- **`agent/tools.h`**：工具注册表 + 宽容解析（XML 标签与 JSON 都支持）。
+- **`agent/tools.h`**：工具注册表 + 宽容解析（JSON 为主，XML 标签兼容；另有一个宽松方言给丢括号的小模型）。
+  工具说明按章组织（`chapter` / `doc` 字段 + `promptManualIndex()` / `manualSection()`），系统提示词只带目录，
+  细节由 `help` 工具按需加载。
 - 头文件里**不要加新的公共头依赖**；需要改接口先发消息给 lead。
 
 ## 7. 编码规范

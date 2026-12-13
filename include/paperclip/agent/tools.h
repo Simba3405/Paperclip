@@ -23,6 +23,7 @@ class AgentRuntime;
 class AudioEngine;
 class AgentBus;       // team messaging / blackboard (agent/bus.h)
 class Config;         // model routing (core/config.h)
+class ToolRegistry;   // the manual pages are rendered from the registry itself
 struct GameState;   // templates + rules for the fast local loop (game_loop.h)
 struct WindowEvidence;
 struct WindowPointerScope;
@@ -92,6 +93,9 @@ struct ToolContext {
     bool desktopWorkflow = false;
     std::string codingWorkspace;
     std::shared_ptr<const WindowPointerScope> windowPointer;
+    // Set by ToolRegistry::execute before the handler runs: lets <help> render the
+    // manual pages from the live registry (so a plugin's tool is documented too).
+    const ToolRegistry* registry = nullptr;
 };
 
 // Resolves the exact title once per run. The opaque scope owns the pinned identity.
@@ -106,6 +110,13 @@ struct ToolSpec {
     std::string summary;                       // one line, shown in prompt
     std::string usage;                          // example tags
     std::vector<std::string> params;           // "target:string" etc (doc only)
+    // Long-form manual notes (pitfalls, ordering rules, what the observation will look
+    // like). Only the chapter page prints this, so it costs prompt space only when the
+    // model actually asks for that page.
+    std::string doc;
+    // Manual chapter this tool is documented in (observe/pointer/files/shell/desktop/
+    // vision/web/team/meta/plugin/misc). Filled from the tool name at add() time.
+    std::string chapter;
     // Machine impact of this tool. The permission gate reads it; the prompt catalogue
     // prints it. Declared per tool so no gate has to keep a name list in sync.
     ToolPermission permission = ToolPermission::Read;
@@ -127,17 +138,40 @@ public:
     ToolResult execute(const ToolCall& call, ToolContext& context) const;
 
     // Rendered catalogue for the system prompt.
-    std::string promptCatalog(bool desktopOnly = false, bool codingOnly = false) const;
+    //   Full  — every tool with its summary, permission class and one example. Used by
+    //           small/local models that cannot afford an extra step to look things up.
+    //   Index — the manual's table of contents only (chapters + tool names + a one-line
+    //           teaser). Pages are fetched at runtime with <help section="..."/>, so the
+    //           fixed prompt stays small while every tool stays documented.
+    enum class CatalogStyle { Full, Index };
+    std::string promptCatalog(bool desktopOnly = false, bool codingOnly = false,
+                              CatalogStyle style = CatalogStyle::Full) const;
+    // Table of contents of the tool manual (same filtering as promptCatalog).
+    std::string promptManualIndex(bool desktopOnly = false, bool codingOnly = false) const;
+    // One manual page: "index", a chapter name (observe/pointer/...), or a tool name.
+    // `found` reports whether the section exists, so <help> can list what does.
+    std::string manualSection(const std::string& section, bool desktopOnly = false,
+                              bool codingOnly = false, bool* found = nullptr) const;
 
     // Remove raw XML spans of KNOWN tool tags from text (used when a malformed tag
     // cannot be parsed, so the user never sees raw tool source in the chat).
     std::string stripToolTags(const std::string& text) const;
+    // Same, plus raw JSON calls of known tools ({"click":{...}} / {"tool":"click",...}).
+    std::string stripToolCalls(const std::string& text) const;
 
     // Parse at most `maxCalls` calls from model output (order preserved).
-    // Accepts <tag .../>, <tag ...>body</tag>, and {"tool":"x","args":{...}}.
+    // Accepts <tag .../>, <tag ...>body</tag>, {"tool":"x","args":{...}} and the
+    // JSON tag form {"x":{"arg":...}} where the tool name is the key. `knownRegistry`
+    // is what makes a JSON key count as a tool name at all.
     static std::vector<ToolCall> parse(const std::string& modelOutput, int maxCalls = 4,
                                        const ToolRegistry* strictRegistry = nullptr,
-                                       std::string* malformedTag = nullptr);
+                                       std::string* malformedTag = nullptr,
+                                       const ToolRegistry* knownRegistry = nullptr);
+    // Same, but bound to this registry: JSON keys are validated against real tools
+    // while `strict` only controls the malformed-tag gate (desktop workflow).
+    std::vector<ToolCall> parseCalls(const std::string& modelOutput, int maxCalls = 4,
+                                     bool strict = false,
+                                     std::string* malformedTag = nullptr) const;
     static bool hasDoneMarker(const std::string& modelOutput);
     static std::string argOf(const ToolCall& call, const std::string& key,
                              const std::string& fallback = "");

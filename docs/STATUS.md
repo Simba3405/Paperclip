@@ -2897,3 +2897,61 @@ pc_tests.exe                                 -> === 260 run, 0 failed, 3005 chec
 
 README 两版的测试数字原本写 `pc_tests 71 run/708 checks`、`--selftest 38 项`、
 `e2e 3/3 场景、44/44`，与实测（260/3005、143 项、4/4 场景 70/70）不符，已全部改成本次实测值。
+
+## lead — JSON 工具调用 + 按章加载的工具手册（2026-12-13）
+
+### A. 为什么改
+
+1. 原来的提示词把 62 个工具的 `name(params)` 平铺进系统提示词，每加一个工具都要重算固定开销，
+   而模型真正需要的「这个参数填什么、什么情况下会失败」却只在 `summary` 里一句带过。
+2. 模型在 JSON 里写工具调用（`{"click": {"target": "保存"}}`）时，`stripToolTags` 只认 XML，
+   整段 JSON 会原样出现在聊天里——用户看到的是协议原文而不是结果。
+3. 一个 JSON 对象里写多个调用时，`nlohmann::json` 按 key 字母序遍历，
+   `{"see": {}, "click": {...}}` 会先执行 `click`（点完再看），顺序与模型写下的相反。
+
+### B. 改法
+
+1. **解析**（`src/agent/tools.cpp`）：两种 JSON 形状——嵌套形（键是工具名）与显式形
+   （`{"tool": "click", "target": "保存"}`）；一个对象可带多个调用，靠记录每个键在原文里的
+   偏移 `JsonCall::order`，再 `stable_sort` 还原书写顺序。裸标量落到工具第一个参数
+   （`firstParamOf`），字符串数组按行合并（`jsonArgToString`）。
+   只有 `[a-z0-9_]` 且命中 `ToolRegistry`/`knownToolNames()` 的键才算工具名；
+   `isReservedJsonKey` 排除 `tool/name/args/body/note/…` 这些散文键。
+2. **显示**：新增 `ToolRegistry::stripToolCalls`，先清 XML 再按跨度挖掉 JSON 调用；
+   `loop.cpp` 的 `displayReply` 与状态行、`studio_chat.cpp` 的 `stripToolMarkup` 全部改走它。
+3. **手册**（`include/paperclip/agent/tools.h`、`src/agent/tools.cpp`）：`ToolSpec` 加
+   `chapter` / `doc` 字段，11 章（`observe/pointer/files/shell/desktop/vision/web/team/meta/plugin/misc`），
+   `defaultToolChapter()` 与 `defaultToolDoc()` 按名字兜底。`promptManualIndex()` 只出一行一章的目录，
+   `manualSection()` 渲染整章或单工具页（参数/示例/注意）。
+4. **`help` 工具**（只读）：`<help/>` 目录、`<help section="pointer"/>` 整章、
+   `<help section="click"/>` 单工具。它同时进了宽松解析工具名表与三条受限路线白名单，
+   否则受限模式下模型看得到目录却取不到页。
+5. **提示词**（`loop.cpp` 的 `buildSystemPrompt`）：改写为「JSON 两种写法 + 手册取页 + 看图/联网纪律」，
+   末尾挂 `promptManualIndex`；两条受限路线改用 `CatalogStyle::Index`。原来散落的逐工具示例
+   搬进各工具的 `doc`，`toolRoutingHintForGoal` 里顺带修掉 `\n` 字面量与 `<glob>`（不存在的工具）。
+
+### C. 体量（`--selftest` 实测）
+
+```
+default profile prompt: 4542 字节 / ~1050 tokens
+local   profile prompt: 4120 字节 / ~954  tokens
+手册目录: 1716 字节；各章合计: 19351 字节（按需加载，不常驻）
+```
+
+即 19.4 KB 的工具细节拆成 11 章，常驻的只有 1.7 KB 目录。
+
+### D. 回归
+
+```
+pc_tests.exe                     -> === 264 run, 0 failed, 3080 checks ===
+paperclip.exe --selftest         -> 143 项检查, 0 失败
+新增用例: parse_json_nested_and_multi / strip_json_tool_calls /
+          tool_manual_is_chunked / help_tool_serves_manual_pages
+```
+
+### E. 已知取舍
+
+- 静态 `ToolRegistry::parse(text)` 不带注册表，裸标量没有落点（`{"wait": 500}` 只能退化到 body）。
+  生产路径一律走 `parseCalls()`（成员函数，带 `this`）；静态入口保留给只解析标签的旧调用方。
+- `catalog_render` 仍走 `promptCatalog()` 的 `Full` 风格（旧签名默认值不变），
+  受限路线与系统提示词才用 `Index`。

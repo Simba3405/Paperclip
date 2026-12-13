@@ -380,12 +380,18 @@ bool scanTags(const std::string& s, std::vector<TagParse>& out,
 }
 
 // ------------------------------------------------------------------ json scanning
+const std::set<std::string>& knownToolNames();
+
 struct JsonCall {
     std::string name;
     std::map<std::string, std::string> args;
     std::string body;
     size_t start = 0;
     size_t end = 0;
+    // Source offset of the key that produced this call. The JSON object iterates in
+    // alphabetical order, so two calls in one object would otherwise run in the wrong
+    // order ({"see":{}, "click":{}} must click AFTER looking).
+    size_t order = std::string::npos;
 };
 
 size_t matchBrace(const std::string& s, size_t openPos) {
@@ -422,9 +428,23 @@ std::string jsonScalarToString(const Json& v) {
     return v.dump();
 }
 
+// Tool arguments are text: a JSON array of lines is one body joined by newlines
+// ({"write":{"content":["第1行","第2行"]}}), not a compact ["…","…"] dump.
+std::string jsonArgToString(const Json& v) {
+    if (v.is_array()) {
+        std::string out;
+        for (const auto& item : v) {
+            if (!out.empty()) out += '\n';
+            out += jsonArgToString(item);
+        }
+        return out;
+    }
+    return jsonScalarToString(v);
+}
+
 void flattenJsonArgs(const Json& args, std::map<std::string, std::string>& out) {
     if (args.is_object()) {
-        for (auto it = args.begin(); it != args.end(); ++it) out[it.key()] = jsonScalarToString(it.value());
+        for (auto it = args.begin(); it != args.end(); ++it) out[it.key()] = jsonArgToString(it.value());
         return;
     }
     if (args.is_string()) {
@@ -433,51 +453,138 @@ void flattenJsonArgs(const Json& args, std::map<std::string, std::string>& out) 
         Json inner = Json::parse(raw.begin(), raw.end(), nullptr, false);
         if (!inner.is_discarded() && inner.is_object()) {
             for (auto it = inner.begin(); it != inner.end(); ++it)
-                out[it.key()] = jsonScalarToString(it.value());
+                out[it.key()] = jsonArgToString(it.value());
         }
     }
 }
 
-bool extractJsonCall(const Json& j, JsonCall& out) {
-    if (!j.is_object()) return false;
-    std::string name;
-    bool hasToolKey = false;
-    if (j.contains("tool") && j["tool"].is_string()) {
-        name = j["tool"].get<std::string>();
-        hasToolKey = true;
-    } else if (j.contains("name") && j["name"].is_string()) {
-        name = j["name"].get<std::string>();
-    } else if (j.contains("tool_name") && j["tool_name"].is_string()) {
-        name = j["tool_name"].get<std::string>();
-    }
-    if (name.empty()) return false;
-    bool hasArgs = j.contains("args") || j.contains("arguments") || j.contains("parameters");
-    if (!hasToolKey && !hasArgs) return false;  // {"name":"x"} alone is not a call
+// Reserved keys describe a call; they are never the tool name itself.
+bool isReservedJsonKey(const std::string& key) {
+    static const std::set<std::string> kReserved = {
+        "tool", "name", "tool_name", "args", "arguments", "parameters", "body", "content",
+        "thought", "think", "say", "reason", "reasoning", "note", "notes", "result",
+        "status", "ok", "error", "comment", "explain", "explanation"};
+    return kReserved.count(key) != 0;
+}
 
-    out.name = name;
-    if (j.contains("args")) flattenJsonArgs(j["args"], out.args);
-    if (j.contains("arguments")) flattenJsonArgs(j["arguments"], out.args);
-    if (j.contains("parameters")) flattenJsonArgs(j["parameters"], out.args);
-    // Flat form: {"tool":"click","target":"保存"}.
-    for (auto it = j.begin(); it != j.end(); ++it) {
-        const std::string key = it.key();
-        if (key == "tool" || key == "name" || key == "tool_name" || key == "args" ||
-            key == "arguments" || key == "parameters" || key == "body" || key == "thought")
-            continue;
-        if (it.value().is_primitive() && out.args.count(key) == 0)
-            out.args[key] = jsonScalarToString(it.value());
+// A JSON key only counts as a tool name when the registry (or the builtin list)
+// knows it. Arbitrary JSON in prose must never turn into an action.
+bool nameLooksLikeTool(const std::string& lowerName, const ToolRegistry* known) {
+    if (lowerName.empty()) return false;
+    for (const char c : lowerName) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
     }
-    for (const char* bodyKey : {"body", "goal", "task"}) {
-        if (j.contains(bodyKey) && j[bodyKey].is_string()) {
-            out.body = j[bodyKey].get<std::string>();
-            break;
+    if (known != nullptr && known->find(lowerName) != nullptr) return true;
+    return knownToolNames().count(lowerName) != 0;
+}
+
+// First declared parameter of a tool, so a bare JSON scalar has a home:
+// {"wait":500} -> ms, {"click":"保存"} -> target, {"find":"保存"} -> query.
+std::string firstParamOf(const ToolRegistry* known, const std::string& name) {
+    if (known == nullptr) return std::string();
+    const ToolSpec* spec = known->find(name);
+    if (spec == nullptr || spec->params.empty()) return std::string();
+    const std::string& first = spec->params.front();
+    const size_t colon = first.find(':');
+    return colon == std::string::npos ? first : first.substr(0, colon);
+}
+
+void jsonValueToCall(const std::string& name, const Json& v, const ToolRegistry* known,
+                     JsonCall& out) {
+    out.name = name;
+    if (v.is_object()) {
+        flattenJsonArgs(v, out.args);
+        return;
+    }
+    if (v.is_string()) {
+        out.body = v.get<std::string>();
+        const std::string param = firstParamOf(known, name);
+        if (!param.empty() && out.args.count(param) == 0) out.args[param] = out.body;
+        return;
+    }
+    if (v.is_number() || v.is_boolean()) {
+        const std::string value = jsonScalarToString(v);
+        const std::string param = firstParamOf(known, name);
+        if (!param.empty()) out.args[param] = value;
+        else out.body = value;
+        return;
+    }
+    if (v.is_array()) {
+        // {"write":["第1行","第2行"]} — a list of lines is the text body.
+        for (const auto& item : v) {
+            if (!item.is_string()) continue;
+            if (!out.body.empty()) out.body += '\n';
+            out.body += item.get<std::string>();
         }
     }
-    return true;
+}
+
+// Two shapes are accepted, in this order:
+//   1) {"tool":"click","args":{...}}  /  {"tool":"click","target":"保存"}   (explicit)
+//   2) {"click":{"target":"保存"}}    /  {"run":"dir"}  /  {"done":{}}       (the tool name is the key)
+// Shape (2) may carry several calls in one object: {"see":{}, "click":{"target":"保存"}}.
+// `source`/`sourceStart` (optional) let the calls record where their key appeared, so the
+// caller can restore the order the model actually wrote them in.
+bool extractJsonCalls(const Json& j, const ToolRegistry* known, std::vector<JsonCall>& out,
+                      const std::string* source = nullptr, size_t sourceStart = 0) {
+    if (!j.is_object()) return false;
+    std::string explicitName;
+    if (j.contains("tool") && j["tool"].is_string()) {
+        explicitName = j["tool"].get<std::string>();
+    } else if (j.contains("name") && j["name"].is_string()) {
+        explicitName = j["name"].get<std::string>();
+    } else if (j.contains("tool_name") && j["tool_name"].is_string()) {
+        explicitName = j["tool_name"].get<std::string>();
+    }
+    if (!explicitName.empty()) {
+        const bool hasToolKey = j.contains("tool");
+        const bool hasArgs =
+            j.contains("args") || j.contains("arguments") || j.contains("parameters");
+        if (!hasToolKey && !hasArgs) return false;  // {"name":"x"} alone is not a call
+        JsonCall call;
+        call.name = explicitName;
+        if (j.contains("args")) flattenJsonArgs(j["args"], call.args);
+        if (j.contains("arguments")) flattenJsonArgs(j["arguments"], call.args);
+        if (j.contains("parameters")) flattenJsonArgs(j["parameters"], call.args);
+        // Flat form: {"tool":"click","target":"保存"}.
+        for (auto it = j.begin(); it != j.end(); ++it) {
+            const std::string key = it.key();
+            if (key == "tool" || key == "name" || key == "tool_name" || key == "args" ||
+                key == "arguments" || key == "parameters" || key == "body" || key == "thought")
+                continue;
+            if (it.value().is_primitive() && call.args.count(key) == 0)
+                call.args[key] = jsonScalarToString(it.value());
+        }
+        for (const char* bodyKey : {"body", "goal", "task"}) {
+            if (j.contains(bodyKey) && j[bodyKey].is_string()) {
+                call.body = j[bodyKey].get<std::string>();
+                break;
+            }
+        }
+        out.push_back(std::move(call));
+        return true;
+    }
+    bool any = false;
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        const std::string key = lowerAscii(it.key());
+        if (isReservedJsonKey(key) || !nameLooksLikeTool(key, known)) continue;
+        const Json& v = it.value();
+        if (!v.is_object() && !v.is_string() && !v.is_array() && !v.is_number() &&
+            !v.is_boolean())
+            continue;
+        JsonCall call;
+        jsonValueToCall(key, v, known, call);
+        if (source != nullptr) {
+            call.order = source->find("\"" + it.key() + "\"", sourceStart);
+        }
+        out.push_back(std::move(call));
+        any = true;
+    }
+    return any;
 }
 
 void scanJsonCalls(const std::string& s, const std::vector<TagParse>& tagRanges,
-                   std::vector<JsonCall>& out) {
+                   const ToolRegistry* known, std::vector<JsonCall>& out) {
     size_t i = 0;
     while (true) {
         i = s.find('{', i);
@@ -494,17 +601,23 @@ void scanJsonCalls(const std::string& s, const std::vector<TagParse>& tagRanges,
             i++;
             continue;
         }
-        size_t end = matchBrace(s, i);
+        const size_t end = matchBrace(s, i);
         if (end == std::string::npos) {
             i++;
             continue;
         }
         Json j = Json::parse(s.begin() + (long)i, s.begin() + (long)(end + 1), nullptr, false);
-        JsonCall call;
-        if (!j.is_discarded() && extractJsonCall(j, call)) {
-            call.start = i;
-            call.end = end + 1;
-            out.push_back(std::move(call));
+        std::vector<JsonCall> found;
+        if (!j.is_discarded() && extractJsonCalls(j, known, found, &s, i)) {
+            // One object, several calls: keep the order the model wrote them in, not
+            // the JSON library's alphabetical key order.
+            std::stable_sort(found.begin(), found.end(),
+                             [](const JsonCall& a, const JsonCall& b) { return a.order < b.order; });
+            for (auto& call : found) {
+                call.start = i;
+                call.end = end + 1;
+                out.push_back(std::move(call));
+            }
             i = end + 1;
         } else {
             i++;
@@ -528,7 +641,8 @@ const std::set<std::string>& knownToolNames() {
         "team",        "ask",         "think",       "done",       "stats",
         "screenshot",  "watch",       "describe",    "template_save", "template_list",
         "template_match", "rule",     "play",        "listen",     "sound_level",
-        "vlm",         "vlm_team"};
+        "vlm",         "vlm_team",    "help",        "windows",    "workflow",
+        "ask_vision",  "captcha"};
     return kNames;
 }
 
@@ -5418,6 +5532,21 @@ ToolResult toolDone(const ToolCall& call, ToolContext& ctx) {
     return r;
 }
 
+// <help> — the manual's pages, fetched on demand. The page is pure documentation: it
+// performs nothing, so it stays available in every run mode (including the restricted
+// desktop/coding workflows, where it is the only way to read about a rare tool).
+ToolResult toolHelp(const ToolCall& call, ToolContext& ctx) {
+    if (ctx.registry == nullptr) return makeResult(false, "手册不可用：没有注册表。", "no_registry");
+    std::string section = trim(ToolRegistry::argOf(call, "section"));
+    if (section.empty()) section = trim(ToolRegistry::argOf(call, "chapter"));
+    if (section.empty()) section = trim(call.body);
+    if (section.empty()) section = "index";
+    bool found = false;
+    const std::string page = ctx.registry->manualSection(
+        section, ctx.desktopWorkflow, !ctx.codingWorkspace.empty(), &found);
+    return makeResult(found, page, found ? std::string() : "manual_section_not_found");
+}
+
 // Only ordinary native buttons are examined; never enumerate other windows' UIA trees.
 std::wstring pointerWindowTitle(HWND hwnd) {
     const int length = GetWindowTextLengthW(hwnd);
@@ -7444,6 +7573,95 @@ bool parseFocusMarker(const std::string& goal, RectI* region, std::string* model
 }
 
 // ================================================================== ToolRegistry
+// The manual chapter a tool is documented in. Kept next to add() so a new tool only
+// needs its name: the table of contents and every chapter page follow automatically.
+std::string defaultToolChapter(const std::string& name) {
+    static const std::map<std::string, std::string> kMap = {
+        // observe — what is on screen right now
+        {"see", "observe"}, {"find", "observe"}, {"ocr", "observe"},
+        {"uia", "observe"}, {"verify", "observe"}, {"stats", "observe"},
+        {"screenshot", "observe"}, {"watch", "observe"}, {"describe", "observe"},
+        {"windows", "observe"}, {"listen", "observe"}, {"sound_level", "observe"},
+        // pointer — the actions themselves
+        {"click", "pointer"}, {"dclick", "pointer"}, {"rclick", "pointer"},
+        {"type", "pointer"}, {"key", "pointer"}, {"scroll", "pointer"},
+        {"hover", "pointer"}, {"drag", "pointer"}, {"chat_send", "pointer"},
+        {"paste", "pointer"}, {"set_clipboard", "pointer"}, {"wait", "pointer"},
+        // files — the workspace
+        {"ls", "files"}, {"read", "files"}, {"write", "files"}, {"edit", "files"},
+        {"grep", "files"}, {"patch", "files"}, {"check", "files"},
+        {"stat", "files"}, {"mkdir", "files"}, {"copy_file", "files"},
+        {"delete", "files"}, {"move", "files"}, {"rename", "files"}, {"rm", "files"},
+        // shell
+        {"run", "shell"}, {"build", "shell"}, {"test", "shell"},
+        // desktop — repeatable desktop flows
+        {"activate", "desktop"}, {"record", "desktop"}, {"replay", "desktop"},
+        {"learn", "desktop"}, {"template_save", "desktop"}, {"template_list", "desktop"},
+        {"template_match", "desktop"}, {"rule", "desktop"}, {"play", "desktop"},
+        // vision models
+        {"vlm", "vision"}, {"ask_vision", "vision"}, {"vlm_team", "vision"},
+        {"captcha", "vision"},
+        // web
+        {"web_search", "web"}, {"http_fetch", "web"}, {"download", "web"},
+        {"browser_open", "web"}, {"browser_search", "web"}, {"browser_snapshot", "web"},
+        {"browser_click", "web"}, {"browser_type", "web"}, {"browser_close", "web"},
+        // team
+        {"spawn", "team"}, {"send", "team"}, {"inbox", "team"},
+        {"delegate", "team"}, {"team", "team"}, {"board_set", "team"},
+        {"board_get", "team"}, {"board_list", "team"},
+        // meta
+        {"ask", "meta"}, {"think", "meta"}, {"done", "meta"},
+        {"workflow", "meta"}, {"help", "meta"},
+    };
+    auto it = kMap.find(name);
+    if (it != kMap.end()) return it->second;
+    if (name.rfind("mcp__", 0) == 0 || name == "plugin_skill" || name == "plugin_integration")
+        return "plugin";
+    return "misc";
+}
+
+// The "注意" paragraph of a tool's manual page: the mistakes that actually cost a run.
+// Only printed when the page is loaded (<help section="tool"/>), so it can afford to
+// say what the one-line summary cannot. Empty means "nothing beyond summary + usage".
+std::string defaultToolDoc(const std::string& name) {
+    static const std::map<std::string, std::string> kDocs = {
+        {"see", "桌面任务的第一步，也是核对证据的唯一可靠来源。返回的「已看到」不代表可以点：先核对窗口标题与控件全名。连续两次 <see/> 结果一模一样说明状态没动，换方法或问用户，不要原样重试。"},
+        {"find", "只查一个控件名，名字要完整（含括号、省略号）。返回多个说明重名：先用 <see/> 缩小到某个窗口，或问用户是哪一个。"},
+        {"click", "target 必须是 <see/>/<find/> 返回的完整名称，不要自己拼，也不要改用坐标。一次只点一个；工具返回的「已点击」是派发成功，不是目标达成——点完再 <see/> 核对界面。"},
+        {"type", "先确认输入框存在（<find/>），再写 text；中文和引号原样写。输入后先核对框内文字，再提交。"},
+        {"key", "组合键写 \"ctrl+s\"、\"alt+f4\"；单键写 \"enter\"。发快捷键前确认焦点在目标窗口（必要时先 <activate/>）。"},
+        {"scroll", "dy 为负数向上、正数向下，一格大约 3。滚动后重新 <see/>，不要连续滚动猜内容。"},
+        {"wait", "ms 是毫秒。只在等外部动作落地（下载、编译、动画）时用，一次即可；等完必须重新观察，不能因为等过就判断成功。"},
+        {"run", "在 cmd 里执行，返回 stdout/stderr 与退出码。退出码非 0 就是失败，不要当成警告。命令必须自己会结束；要开常驻应用请用 <activate/> 或直接启动。"},
+        {"ls", "列一层目录。path 用工作区相对路径；要看子目录就对每个子目录再 <ls/>，不要假设递归。"},
+        {"read", "带行号返回，用 offset/limit 分段读大文件。写文件之后必须 <read/> 复读，确认内容真的落盘。"},
+        {"write", "整文件覆盖（自动建父目录），内容写在正文里。只改一两行请用 <edit/>，否则容易顺手抹掉别的改动。"},
+        {"edit", "精确替换，old 必须在文件里唯一，否则会被拒绝——先 <read/> 确认原文再改。replace_all=true 才替换全部。"},
+        {"grep", "正则搜内容，返回 file:line:text。默认跳过 build/third_party/legacy，找不到时先确认是不是被跳过了。"},
+        {"patch", "先预览（apply=false）再落盘（apply=true）；同一次运行里改两处要分两次调用。"},
+        {"ask", "改设置、删文件、发消息、花钱之前问。问题要具体到「哪一个」和「会怎样」，不要问「可以吗」；用户答完再动手。"},
+        {"ask_vision", "有视觉模型时问画面。target 用元素全名；区域用 region=\"x,y,w,h\"（屏幕物理像素）——不要全屏问，全屏又贵又答不准。返回「本地回退」说明模型没看到图，那个结论不能当证据。"},
+        {"vlm", "直接调视觉模型，prompt 只问一件事。问元素内部用 target，问一片区域用 region。"},
+        {"activate", "按标题激活窗口，标题要完整；同名窗口不止一个时先 <windows/> 看清楚。"},
+        {"describe", "看画面特征（布局、颜色、大致控件），不替代 <see/> 的精确控件名。"},
+        {"windows", "列出当前可见窗口及标题，用来确认目标窗口是否真的在、有没有挡在前面。"},
+        {"screenshot", "存整屏截图，供事后核对或交给 <vlm/>；它不识别控件，定位仍用 <see/>/<find/>。"},
+        {"watch", "观察一段时间内的变化；只适合「会不会动」这类问题，不要用它等结果。"},
+        {"spawn", "派发独立子任务，一个子任务一个明确交付物。有依赖的步骤不要拆开；不要同时派两个桌面操作任务（会抢鼠标）。"},
+        {"send", "给队友发消息或回报；消息要带证据（文件、退出码、界面状态），不要只说「好了」。"},
+        {"done", "正文写「做了什么 + 怎么核实的」（路径、退出码、界面状态）。没有证据的 done 等于失败。"},
+        {"workflow", "kind=research|files|software|coding，取该任务类型的 checklist。复杂任务开始前取一次，按 checklist 收尾。"},
+        {"help", "手册入口：<help/> 只列目录，<help section=\"章\"/> 一章，<help section=\"工具\"/> 单页；多章用逗号。页面会留在对话里。"},
+        {"web_search", "返回标题/链接/摘要，摘要不等于原文——需要事实时用 <http_fetch/> 打开来源，回答里给出 URL 和日期。"},
+        {"http_fetch", "读一个具体网页的正文。来源打不开就换一个，不要编造内容或引用未读过的页面。"},
+        {"browser_click", "浏览器里按元素描述点击；点击前先 <browser_snapshot/> 确认页面已加载。登录和验证码交给用户，绝不绕过。"},
+        {"browser_type", "在浏览器输入框里输入；输入后重新 snapshot 确认值进去了。"},
+        {"delete", "删除前先 <ls/>/<read/> 确认目标，并对用户说明删的是什么；不可恢复的删除必须先 <ask/>。"},
+    };
+    auto it = kDocs.find(name);
+    return it == kDocs.end() ? std::string() : it->second;
+}
+
 void ToolRegistry::add(ToolSpec spec) {
     if (spec.name.empty()) return;
     // Every tool carries its impact class, so the gate never matches on names again.
@@ -7451,6 +7669,8 @@ void ToolRegistry::add(ToolSpec spec) {
     // single authoritative table in permissions.cpp.
     if (spec.permission == ToolPermission::Read)
         spec.permission = defaultToolPermission(spec.name);
+    if (spec.chapter.empty()) spec.chapter = defaultToolChapter(spec.name);
+    if (spec.doc.empty()) spec.doc = defaultToolDoc(spec.name);
     for (auto& existing : specs_) {
         if (existing.name == spec.name) {
             existing = std::move(spec);
@@ -7482,14 +7702,15 @@ const ToolSpec* ToolRegistry::find(const std::string& name) const {
 bool windowPointerToolAllowed(const std::string& name) {
     const auto tool = lowerAscii(name);
     return tool == "see" || tool == "find" || tool == "windows" || tool == "click" ||
-           tool == "ask" || tool == "done" || tool == "think" || tool == "wait";
+           tool == "ask" || tool == "done" || tool == "think" || tool == "wait" ||
+           tool == "help";
 }
 
 bool desktopWorkflowToolAllowed(const std::string& name) {
     static const std::set<std::string> allowed{
         "see", "find", "windows", "activate", "describe", "watch", "vlm", "ask_vision",
         "click", "dclick", "rclick", "type", "key", "scroll", "hover", "drag",
-        "ask", "done", "think", "wait"
+        "ask", "done", "think", "wait", "help"
     };
     return allowed.count(lowerAscii(name)) != 0;
 }
@@ -7521,7 +7742,8 @@ CodingTeamFn codingTeamHandler(const std::string& name) {
 
 bool codingWorkflowToolAllowed(const std::string& name) {
     static const std::set<std::string> allowed{
-        "ls", "read", "write", "edit", "grep", "patch", "check", "build", "test", "ask", "think", "done"
+        "ls", "read", "write", "edit", "grep", "patch", "check", "build", "test", "ask", "think", "done",
+        "help"
     };
     const auto tool = lowerAscii(name);
     if (allowed.count(tool) != 0) return true;
@@ -7588,6 +7810,9 @@ std::shared_ptr<const WindowPointerScope> pinWindowPointer(const std::string& ex
 
 ToolResult ToolRegistry::execute(const ToolCall& call, ToolContext& context) const {
     const std::string lowerName = lowerAscii(call.name);
+    // <help> renders its pages from the live registry, so it stays in sync with plugin
+    // tools registered after startup.
+    context.registry = this;
     // A run mode no longer removes tools: it only narrows what a call may do, and the
     // permission gate below is the single place that decides. The one surviving
     // structural restriction is --pointer-window, which pins the run to one window and
@@ -7746,6 +7971,10 @@ ToolResult ToolRegistry::execute(const ToolCall& call, ToolContext& context) con
     } else if (lowerName == "ask") r = toolAsk(call, context);
     else if (lowerName == "think") r = toolThink(call, context);
     else if (lowerName == "done") r = toolDone(call, context);
+    // A manual page is documentation, not a workspace action: in coding mode it is the
+    // only way to read about a tool the route does not recommend, so it must not fall
+    // through to the file-primitive dispatcher below.
+    else if (lowerName == "help") r = spec->handler(call, context);
     else if (lowerName == "build" || lowerName == "test") r = toolCodingTask(call, context, lowerName);
     else if (codingTeamTool(lowerName)) r = codingTeamHandler(lowerName)(call, context);
     else r = toolCodingFiles(call, context, lowerName);
@@ -7774,7 +8003,9 @@ ToolResult ToolRegistry::execute(const ToolCall& call, ToolContext& context) con
     return r;
 }
 
-std::string ToolRegistry::promptCatalog(bool desktopOnly, bool codingOnly) const {
+std::string ToolRegistry::promptCatalog(bool desktopOnly, bool codingOnly,
+                                       CatalogStyle style) const {
+    if (style == CatalogStyle::Index) return promptManualIndex(desktopOnly, codingOnly);
     std::ostringstream os;
     // The catalogue is the whole registry, whatever the run mode: a mode decides what a
     // call may do, not which tools exist. Hiding `click` from a run that may click (or
@@ -7828,6 +8059,244 @@ std::string ToolRegistry::promptCatalog(bool desktopOnly, bool codingOnly) const
         os << "\n";
     }
     return os.str();
+}
+
+// ------------------------------------------------------------------ tool manual
+// "工具提示词像说明书一样分块加载": the system prompt only carries the table of
+// contents; each page is fetched on demand with <help section="..."/>. The page text
+// lands in the conversation, so a chapter is paid for once per run, and a run that
+// never touches a chapter never pays for it.
+namespace {
+struct ManualChapterInfo {
+    const char* name;
+    const char* title;
+    const char* teaser;
+};
+
+const std::vector<ManualChapterInfo>& manualChapterList() {
+    static const std::vector<ManualChapterInfo> kChapters = {
+        {"observe", "观察与定位", "先看清楚：窗口、控件、文字与证据，再决定动作。"},
+        {"pointer", "点击与输入", "动手操作：点、双击、输入、按键、滚动、拖拽。"},
+        {"files", "文件", "在工作区里读、写、改、找、建目录、改名。"},
+        {"shell", "命令行", "跑命令、构建、测试；先看退出码再下结论。"},
+        {"desktop", "桌面流程", "把重复的桌面动作固化成模板、规则与回放。"},
+        {"vision", "视觉模型", "把画面问题交给本地视觉模型，拿描述与坐标。"},
+        {"web", "联网", "搜索与抓取网页；结论要给出来源。"},
+        {"team", "协作", "派发子任务、收发消息、共享黑板。"},
+        {"meta", "元操作", "提问、思考、收尾、查工作流模板。"},
+        {"plugin", "插件", "插件与 MCP 注册进来的工具。"},
+        {"misc", "其他", "零散工具。"},
+    };
+    return kChapters;
+}
+
+const ManualChapterInfo* manualChapterInfo(const std::string& name) {
+    for (const auto& c : manualChapterList()) {
+        if (name == c.name) return &c;
+    }
+    return nullptr;
+}
+
+std::string permissionLabel(ToolPermission p) {
+    switch (p) {
+        case ToolPermission::Write: return " [写文件]";
+        case ToolPermission::Shell: return " [命令]";
+        case ToolPermission::Ui: return " [UI]";
+        case ToolPermission::Net: return " [网络]";
+        case ToolPermission::Read: break;
+    }
+    return {};
+}
+
+std::string paramSignature(const ToolSpec& spec) {
+    if (spec.params.empty()) return {};
+    std::string out = "(";
+    for (size_t i = 0; i < spec.params.size(); i++) {
+        if (i) out += ", ";
+        out += spec.params[i];
+    }
+    out += ")";
+    return out;
+}
+
+// The manual teaches the protocol that the system prompt advertises: JSON first. The
+// per-tool `usage` strings are the old XML shape, so the page leads with a JSON call
+// built from the declared parameters (first two, to keep the line short).
+std::string toolJsonExample(const ToolSpec& spec) {
+    if (spec.params.empty()) return "{\"" + spec.name + "\": {}}";
+    std::string args;
+    size_t shown = 0;
+    for (const std::string& param : spec.params) {
+        if (shown == 2) break;
+        const size_t colon = param.find(':');
+        if (colon == std::string::npos) continue;
+        const std::string pname = param.substr(0, colon);
+        std::string type = param.substr(colon + 1);
+        std::string value;
+        const size_t eq = type.find('=');
+        if (eq != std::string::npos) {
+            value = type.substr(eq + 1);
+            type = type.substr(0, eq);
+        }
+        bool bare = false;
+        if (value.empty()) {
+            bare = type == "int" || type == "number" || type == "float" || type == "bool";
+            value = bare ? (type == "bool" ? "true" : "0") : "…";
+        } else if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+            value = value.substr(1, value.size() - 2);
+        }
+        if (shown++) args += ", ";
+        args += "\"" + pname + "\": ";
+        args += bare ? value : ("\"" + value + "\"");
+    }
+    return "{\"" + spec.name + "\": {" + args + "}}";
+}
+
+std::string toolManualPage(const ToolSpec& spec) {
+    std::ostringstream os;
+    os << "### " << spec.name << paramSignature(spec) << permissionLabel(spec.permission);
+    if (spec.heavy) os << " [慢]";
+    os << "\n" << spec.summary << "\n";
+    os << "例: " << toolJsonExample(spec) << "\n";
+    if (!spec.usage.empty()) os << "兼容: " << spec.usage << "\n";
+    if (!spec.doc.empty()) os << "注意: " << spec.doc << "\n";
+    return os.str();
+}
+}  // namespace
+
+std::string ToolRegistry::promptManualIndex(bool desktopOnly, bool codingOnly) const {
+    const bool restricted = desktopOnly || codingOnly;
+    const auto primary = [&](const ToolSpec& spec) {
+        if (desktopOnly) return desktopWorkflowToolAllowed(spec.name);
+        if (codingOnly) return codingWorkflowToolAllowed(spec.name) || codingTeamTool(spec.name);
+        return true;
+    };
+    std::map<std::string, std::vector<std::string>> byChapter;
+    std::vector<std::string> others;
+    for (const auto& spec : specs_) {
+        if (restricted && !primary(spec)) {
+            others.push_back(spec.name);
+            continue;
+        }
+        byChapter[spec.chapter.empty() ? "misc" : spec.chapter].push_back(spec.name);
+    }
+    std::ostringstream os;
+    for (const auto& chapter : manualChapterList()) {
+        auto it = byChapter.find(chapter.name);
+        if (it == byChapter.end() || it->second.empty()) continue;
+        os << "- " << chapter.name << " " << chapter.title << "：" << chapter.teaser << "\n";
+        os << "  工具: ";
+        for (size_t i = 0; i < it->second.size(); i++) {
+            if (i) os << ", ";
+            os << it->second[i];
+        }
+        os << "\n";
+    }
+    for (const auto& entry : byChapter) {
+        if (manualChapterInfo(entry.first) != nullptr) continue;  // already printed
+        os << "- " << entry.first << "：";
+        for (size_t i = 0; i < entry.second.size(); i++) {
+            if (i) os << ", ";
+            os << entry.second[i];
+        }
+        os << "\n";
+    }
+    if (!others.empty()) {
+        os << "- 其余同样可用的工具（本路线不推荐，仍可调用；参数按需查看，调用时按权限档询问）：";
+        for (size_t i = 0; i < others.size(); i++) {
+            if (i) os << ", ";
+            os << others[i];
+        }
+        os << "\n";
+    }
+    os << "手册用法: {\"help\": {}} 只列目录；{\"help\": {\"section\": \"observe\"}} 加载一章"
+          "（参数、示例、注意事项）；{\"help\": {\"section\": \"click\"}} 查单个工具；多章可用逗号分隔。"
+          "旧写法 <help section=\"click\"/> 同样可用。加载过的页面留在本次会话里，"
+          "不必重复加载；动手前若不确定某个工具的写法，先取它那一页。\n";
+    return os.str();
+}
+
+std::string ToolRegistry::manualSection(const std::string& section, bool desktopOnly,
+                                        bool codingOnly, bool* found) const {
+    if (found) *found = false;
+    const bool restricted = desktopOnly || codingOnly;
+    const auto primary = [&](const ToolSpec& spec) {
+        if (desktopOnly) return desktopWorkflowToolAllowed(spec.name);
+        if (codingOnly) return codingWorkflowToolAllowed(spec.name) || codingTeamTool(spec.name);
+        return true;
+    };
+    // A page is documentation, not an action: even a tool the route does not recommend
+    // stays readable, because reading about it is how the model decides not to use it.
+    const auto toolPage = [&](const ToolSpec& spec) { return toolManualPage(spec); };
+    const auto chapterPage = [&](const ManualChapterInfo& chapter) {
+        std::ostringstream os;
+        os << "## 手册 · " << chapter.title << " (" << chapter.name << ")\n" << chapter.teaser << "\n\n";
+        size_t shown = 0;
+        for (const auto& spec : specs_) {
+            if (spec.chapter != chapter.name) continue;
+            if (restricted && !primary(spec)) continue;
+            if (shown++) os << "\n";
+            os << toolPage(spec);
+        }
+        if (shown == 0) os << "（本章在当前路线下没有推荐工具。）\n";
+        return os.str();
+    };
+
+    std::ostringstream out;
+    bool any = false;
+    size_t begin = 0;
+    while (begin <= section.size()) {
+        size_t comma = section.find(',', begin);
+        const std::string raw = trim(section.substr(begin, comma == std::string::npos
+                                                                ? std::string::npos
+                                                                : comma - begin));
+        begin = comma == std::string::npos ? section.size() + 1 : comma + 1;
+        const std::string key = lowerAscii(raw);
+        if (key.empty() && any) continue;
+        if (key.empty() || key == "index" || key == "toc" || key == "目录") {
+            out << promptManualIndex(desktopOnly, codingOnly);
+            any = true;
+            continue;
+        }
+        if (const ToolSpec* spec = find(key)) {
+            out << toolPage(*spec) << "\n";
+            any = true;
+            continue;
+        }
+        const ManualChapterInfo* chapter = manualChapterInfo(key);
+        if (chapter == nullptr) {
+            // Also accept the Chinese title, which is what the index prints.
+            for (const auto& candidate : manualChapterList()) {
+                if (raw == candidate.title) {
+                    chapter = &candidate;
+                    break;
+                }
+            }
+        }
+        if (chapter != nullptr) {
+            out << chapterPage(*chapter) << "\n";
+            any = true;
+            continue;
+        }
+        out << "没有「" << raw << "」这一页。\n";
+    }
+    if (!any) {
+        out << "可用章节（用 <help section=\"名字\"/> 加载）：\n";
+        for (const auto& chapter : manualChapterList()) {
+            out << "- " << chapter.name << " " << chapter.title << "：" << chapter.teaser << "\n";
+        }
+        out << "也可以直接取某个工具（如 <help section=\"click\"/>），或用 <help/> 看目录。\n";
+        if (found) *found = false;
+        return out.str();
+    }
+    if (found) *found = true;
+    return out.str();
+}
+
+
+std::vector<ToolCall> ToolRegistry::parseCalls(const std::string& modelOutput, int maxCalls,
+                                              bool strict, std::string* malformedTag) const {
+    return parse(modelOutput, maxCalls, strict ? this : nullptr, malformedTag, this);
 }
 
 std::string ToolRegistry::stripToolTags(const std::string& text) const {
@@ -7906,15 +8375,36 @@ std::string ToolRegistry::stripToolTags(const std::string& text) const {
     return out;
 }
 
+std::string ToolRegistry::stripToolCalls(const std::string& text) const {
+    // JSON calls are the second dialect, so they must not leak into the chat either:
+    // a user reading the transcript should see the sentence the model wrote, never the
+    // raw {"click":{...}} that produced the action.
+    const std::string withoutTags = stripToolTags(text);
+    std::vector<TagParse> noTags;
+    std::vector<JsonCall> jsons;
+    scanJsonCalls(withoutTags, noTags, this, jsons);
+    if (jsons.empty()) return withoutTags;
+    std::string out;
+    size_t copied = 0;
+    for (const auto& call : jsons) {
+        if (call.start < copied || call.end > withoutTags.size()) continue;
+        out.append(withoutTags, copied, call.start - copied);
+        copied = call.end;
+    }
+    out.append(withoutTags, copied, std::string::npos);
+    return out;
+}
+
 std::vector<ToolCall> ToolRegistry::parse(const std::string& modelOutput, int maxCalls,
                                           const ToolRegistry* strictRegistry,
-                                          std::string* malformedTag) {
+                                          std::string* malformedTag,
+                                          const ToolRegistry* knownRegistry) {
     if (malformedTag) malformedTag->clear();
     std::vector<ToolCall> calls;
     std::vector<TagParse> tags;
     if (!scanTags(modelOutput, tags, strictRegistry, malformedTag)) return calls;
     std::vector<JsonCall> jsons;
-    scanJsonCalls(modelOutput, tags, jsons);
+    scanJsonCalls(modelOutput, tags, knownRegistry, jsons);
 
     // Loose dialect: lines that a small model wrote without angle brackets
     // ("click target=保存"). Lines already covered by a tag / JSON call are skipped.
@@ -8582,6 +9072,18 @@ void ToolRegistry::registerBuiltins(ToolRegistry& registry) {
         s.usage = "<workflow kind=\"research\" goal=\"最新 AI 新闻\"/>";
         s.params = {"kind:string=research|files|software|coding", "goal:string=可空"};
         s.handler = toolWorkflow;
+        add(s);
+    }
+    {
+        ToolSpec s;
+        s.name = "help";
+        s.summary = "工具手册：分块加载某一章或某个工具的说明（参数、示例、注意事项）。"
+                    "不确定写法或第一次用不熟悉的工具时先取这一页，比照着猜更省步骤。"
+                    "支持 {\"help\": {\"section\": \"章名或工具名\"}} 与 {\"help\": {}}（只列目录）。";
+        s.usage = "{\"help\": {}} 看目录；{\"help\": {\"section\": \"pointer\"}} 加载「点击与输入」一章；"
+                  "{\"help\": {\"section\": \"click\"}} 查单个工具。";
+        s.params = {"section:string=章节名或工具名；空=目录", "chapter:string=同 section"};
+        s.handler = toolHelp;
         add(s);
     }
     {

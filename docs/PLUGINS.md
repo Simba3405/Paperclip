@@ -66,7 +66,9 @@ PluginManager 解析顺序：`plugin.json` → `tools/*.json` / `agents/*.json` 
 ```
 
 执行语义（`PluginManager::registerTools` 实测）：
-1. 工具注册进 ToolRegistry（带 `summary`/`usage`，模型用 `<download_url url="..."/>` 调用；也兼容 JSON 工具调用）。
+1. 工具注册进 ToolRegistry（带 `summary`/`usage`，归入 `plugin` 章；模型用
+   `{"download_url": {"url": "..."}}` 或旧的 `<download_url url="..."/>` 调用；手册里用
+   `<help section="plugin"/>` 查看整章）。
 2. 执行时：`args` 里 `required` 缺参 → 直接返回错误提示（不会跑命令）；
    必填参数值等于空字符串也会被视为缺参。
 3. `command` 展开：`{{plugin_dir}}` → 插件目录；`{{arg名}}` → 参数值（**不做 shell 转义**，

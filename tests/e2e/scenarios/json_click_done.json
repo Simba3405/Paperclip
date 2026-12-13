@@ -1,0 +1,30 @@
+{
+  "name": "json_click_done",
+  "description": "模型用 JSON 调用工具：{\"see\": {}} 观察，{\"see\": {}, \"click\": {\"target\": \"保存\"}} 一个对象里两个调用（必须先看后点），最后 DONE。dry-run 下验证解析、顺序与执行。",
+  "goal": "用 JSON 调用把当前窗口的「保存」按钮点一下（dry-run，只验证规划与工具调用）",
+  "max_steps": 8,
+  "fallback_reply": "DONE",
+  "steps": [
+    {
+      "match": {"contains": "保存"},
+      "reply": "{\"see\": {}}",
+      "note": "第一步：JSON 空参数调用，应开始截图并观察屏幕"
+    },
+    {
+      "reply": "{\"see\": {}, \"click\": {\"target\": \"保存\"}}",
+      "screenshot": true,
+      "note": "一个对象两个调用：字母序会把 click 排到 see 前面，必须按书写顺序执行"
+    },
+    {
+      "reply": "完成，保存按钮已点。DONE"
+    }
+  ],
+  "expect": {
+    "exit_code": 0,
+    "done": true,
+    "tool_sequence": ["see", "click"],
+    "request_count": 3,
+    "min_screenshots": 2,
+    "request_contains": ["保存"]
+  }
+}

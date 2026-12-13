@@ -224,7 +224,7 @@ route planner pro         # 主 Agent 用强模型
 | **balanced（默认）** | Qwen2.5-1.5B Q4 | SmolVLM2-2.2B + mmproj | ~3.5GB | 12–20 tok/s |
 | quality | Qwen2.5-3B Q4 | Qwen2.5-VL-3B + mmproj | ~6GB | 7–12 tok/s |
 
-- `--profile local`（或 config `option profile local`）：system prompt 从 ~4000 tokens 压到 **~320 tokens**，每步 1-2 个工具调用，弱模型也能稳定执行；
+- `--profile local`（或 config `option profile local`）：每次只输出 1 个工具调用、去掉长章节与团队协议；system prompt 实测 **~954 tokens**（默认档 ~1,050，差距主要在协作协议而不是手册目录），弱模型也能稳定执行；
 - 高频动作（游戏/连点）仍走 `<rule>/<play>` 本地实时环（30–60fps），不经过模型；
 - 视觉理解走本地 VLM（`<vlm>`），没配/没启动时自动返回本地回退（describe/OCR/模板）；
 - 详细说明（模型选择、速度账、排错、手动配置）：[docs/LOCAL_MODEL.md](docs/LOCAL_MODEL.md)。
@@ -543,7 +543,7 @@ grounding 6/6:  "保存"→#6 button score 1.00 | "保存按钮" 0.95 | "取消�
 click:         命中目标程序 WM_COMMAND，本地验证 changed（像素/元素状态/窗口三路证据）
 typing:        输入 hello_paperclip，跨进程读回一致，验证 changed
 UIA invoke:    通过 InvokePattern 直接触发按钮（不需要坐标）
-e2e:           mock 模型 4/4 场景、70/70 断言通过（see→click→DONE / see→type→DONE / 500重试→DONE / 多智能体验收）
+e2e:           mock 模型 5/5 场景、84/84 断言通过（see→click→DONE / JSON→click→DONE / see→type→DONE / 500重试→DONE / 多智能体验收）
 ```
 验收内容：自建 `paperclip_uitarget.exe`（标准 Win32 控件窗口）作为"受害者程序"，
 Paperclip 通过截屏+元素树找到控件、真实点击、真实输入，并用目标程序自己的事件日志证明动作确实到达。
@@ -551,10 +551,10 @@ Paperclip 通过截屏+元素树找到控件、真实点击、真实输入，并
 ### 3.2 单元测试
 
 ```
-pc_tests.exe      === 260 run, 0 failed, 3005 checks ===  (core/net/vision/agent)
+pc_tests.exe      === 264 run, 0 failed, 3080 checks ===  (core/net/vision/agent)
 pc_tests_core.exe === 18 run, 0 failed, 318 checks ===
 paperclip.exe --selftest   143 项检查，0 失败（离线）
-tests/e2e/run_e2e.py       4/4 场景，70/70 断言（mock 模型，不花钱）
+tests/e2e/run_e2e.py       5/5 场景，84/84 断言（mock 模型，不花钱）
 probe_agent / probe_cv / probe_cv2 / probe_sense / probe_platform / probe_ground / probe_studio 全部 PASS
 ```
 
@@ -653,37 +653,54 @@ apps → pc_studio → pc_agent/pc_vision + imgui
 
 ## 5. 工具协议（模型可用）
 
-模型输出 XML 风格标签（也兼容 JSON），每步可调用 1–3 个工具：
+模型每步用 JSON 指名工具，旧 XML 标签仍然兼容；两种写法可混在一条回复里，按出现位置依次执行。
+工具调用本身不会显示在聊天里，用户只看到清洗后的回答和工具结果。
 
-```
-<see/>                                     截图 + 本地感知摘要（元素/OCR/前台窗口）
-<find query="保存" role="button"/>           grounding 候选列表（id/角色/文本/坐标/score）
-<click target="保存"/> / <click x="800" y="640"/>   元素级点击（优先 UIA Invoke，否则坐标）
-<type target="用户名" text="hello"/>         输入（UIA ValuePattern 优先，否则焦点+Unicode）
-<key text="ctrl+s"/>                        组合键
-<scroll target="列表" dy="-5"/>             滚动
-<run cmd="dir"/>                            执行命令
-<record action="start|stop|replay" name="m"/>  录制/回放宏（串行任务、游戏）
-<verify/>                                   验证上一次动作
-<learn success="true"/>                     给 grounding 反馈（写入记忆）
-<spawn name="w1" role="coder">目标</spawn>   子 Agent（并行/隔离屏幕锁）
-<delegate to="w1">任务</delegate>            给子 Agent 派活并等结果
-<ask>问题</ask>  <think>…</think>  DONE       提问 / 思考 / 完成
+```json
+{"see": {}}
+{"find": {"query": "保存", "role": "button"}}
+{"click": {"target": "保存"}}
+{"type": {"target": "用户名", "text": "hello"}}
+{"key": {"text": "ctrl+s"}}
+{"run": {"cmd": "dir"}}
+{"see": {}, "click": {"target": "保存"}}     // 一个对象可带多个调用，按出现顺序执行
+{"tool": "click", "target": "保存"}          // 显式形：tool 指名，其余键是参数
 ```
 
-Agent 层特性：宽容解析（双引号/单引号/无引号/JSON）、动作后自动验证、失败自动换候选重试、
+- 嵌套形的键就是工具名，值是该工具的参数对象；显式形用 `tool` 指名，同级键即参数。
+- 标量落到工具的第一个参数：`{"wait": 500}` → `ms`，`{"run": "dir"}` → `cmd`；字符串数组按行合并为正文
+  （`{"write": {"path": "a.txt", "content": ["第一行", "第二行"]}}`）。
+- 参数名与旧 XML 属性名一致（`target`/`text`/`cmd`/`path`/`query`/`region`…）。
+- 只有注册表里真实存在的工具名才算调用：散文里出现的任意 JSON（`{"note": …}`、`{"temperature": 0.7}`）
+  不会被当成动作。
+
+旧 XML 写法仍然可用（例如 `<see/>`、`<click target="保存"/>`、`<write path="a.txt">内容</write>`），
+用于兼容旧提示词与手写脚本。
+
+**手册按章加载。** 系统提示词只带一份章节目录，参数、示例和注意事项不常驻上下文；需要时取一页，取过的页会留在本次对话里：
+
+```json
+{"help": {}}                       只列章节目录（与系统提示词里的目录相同）
+{"help": {"section": "pointer"}}   加载「点击与输入」整章
+{"help": {"section": "click"}}     单个工具：参数、示例、注意事项
+<help section="click"/>            旧 XML 写法，效果相同
+```
+
+章节目录：`observe` 观察与定位、`pointer` 点击与输入、`files` 文件、`shell` 命令、
+`desktop` 桌面与录制、`vision` 视觉、`web` 网页与网络、`team` 多智能体、
+`meta` 自省与收尾、`plugin` 插件与 MCP。
+
+Agent 层特性：宽容解析（双引号/单引号/无引号/JSON 嵌套与多调用）、动作后自动验证、失败自动换候选重试、
 上下文 token 预算与压缩、子 Agent 容器（UI 子 Agent 用屏幕互斥锁串行）。
-
----
 
 ## 6. 当前状态与下一步
 
 ### 已完成 ✅
 - 模块化重构（v1 单文件 → 分层库 + 7 个可执行程序），全量构建 12 秒
 - 本地视觉引擎：DXGI 采集 / UIA / Win32 控件 / 自研 CV / 本地原生 OCR / grounding / 验证 / 记忆 / 录制回放
-- Agent 层：24 工具、宽容协议、自主循环、子 Agent 容器、CLI（`--selftest` 全过）
+- Agent 层：69 个工具（含按章加载的 `help` 手册、6 个浏览器工具）、JSON 优先的宽容协议、自主循环、子 Agent 容器、CLI（`--selftest` 143 项全过）
 - ImGui Studio：窗口+实时画面+元素叠加+状态栏+8 面板框架（50 FPS）
-- 端到端验收 11/11、单元测试 708 项断言全过、各模块探针有可运行证据
+- 端到端验收 5/5 场景 84/84 断言、单元测试 264 用例 / 3,080 断言全过、各模块探针有可运行证据
 
 ### 进行中 🚧
 - **UIA 性能**：全桌面 483 元素/231ms 可用，但前台单窗口刷新实测 1–2.4s（异常），引擎已自动降级；
